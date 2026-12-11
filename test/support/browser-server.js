@@ -1,3 +1,6 @@
+import { createServer } from 'node:http'
+import { createAccounts } from '../../server/accounts.js'
+import { openStore } from '../../server/store.js'
 import { setTimeout } from 'node:timers/promises'
 import { createApp } from '../../server/index.js'
 
@@ -31,3 +34,24 @@ const provider = {
 
 createApp().listen(4174, '127.0.0.1')
 createApp({ provider }).listen(4175, '127.0.0.1')
+
+// Isolated loopback test mailbox and provider. Production never loads this module.
+const mailbox = new Map()
+const accounts = createAccounts({
+  origin: 'http://127.0.0.1:4176',
+  store: openStore(':memory:'),
+  async sendCode(to, code) { mailbox.set(to, code) },
+  google: {
+    async authorizationURL({ callback, state }) {
+      return callback.href + '?state=' + state + '&code=test'
+    },
+    async verify() { return { subject: 'google:test' } }
+  }
+})
+createApp({ provider, accounts }).listen(4176, '127.0.0.1')
+createServer((request, response) => {
+  const address = new URL(request.url, 'http://localhost').searchParams.get('to')
+  const code = mailbox.get(address)
+  mailbox.delete(address)
+  response.writeHead(code ? 200 : 404).end(code)
+}).listen(4177, '127.0.0.1')

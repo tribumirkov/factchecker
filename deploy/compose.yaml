@@ -2,6 +2,20 @@ services:
   app:
     image: "${FACTCHECKER_IMAGE:?Set the application image}"
     platform: linux/amd64
+    environment:
+      FACTCHECKER_ORIGIN: "https://${FACTCHECKER_DOMAIN:?Set the HTTPS hostname}"
+      FACTCHECKER_DB: /data/factchecker.sqlite
+      OPENAI_API_KEY: "${OPENAI_API_KEY:?Set the OpenAI project key}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:?Set the Google client ID}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:?Set the Google client secret}"
+      RESEND_API_KEY: "${RESEND_API_KEY:?Set the email service key}"
+      EMAIL_FROM: "${EMAIL_FROM:?Set the verified sender}"
+      DAILY_MINUTES: "${DAILY_MINUTES:-30}"
+      DAILY_CHECKS: "${DAILY_CHECKS:-40}"
+      SITE_DAILY_MINUTES: "${SITE_DAILY_MINUTES:-600}"
+      SITE_DAILY_CHECKS: "${SITE_DAILY_CHECKS:-800}"
+    volumes:
+      - app-data:/data
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -29,5 +43,6 @@ services:
       - proxy-config:/config
     security_opt: [no-new-privileges:true]
 volumes:
+  app-data:
   tls-data:
   proxy-config:

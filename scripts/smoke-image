@@ -16,6 +16,8 @@ trap cleanup EXIT
 export FACTCHECKER_DOMAIN=localhost
 export FACTCHECKER_HTTP_BIND=127.0.0.1:
 export FACTCHECKER_HTTPS_BIND=127.0.0.1:
+export OPENAI_API_KEY=synthetic GOOGLE_CLIENT_ID=synthetic GOOGLE_CLIENT_SECRET=synthetic
+export RESEND_API_KEY=synthetic EMAIL_FROM=smoke@example.invalid
 touch "$temp/runtime.env"
 
 "${compose[@]}" up --detach --wait --wait-timeout 90

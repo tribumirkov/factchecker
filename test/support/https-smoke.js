@@ -25,11 +25,12 @@ function request(path, headers) {
 const health = await request('/health')
 assert.equal(health.status, 200)
 assert.deepEqual(JSON.parse(health.body), { status: 'ok', revision: expectedRevision })
+assert.equal((await request('/history', { host: 'localhost' })).status, 401)
 const app = await request('/')
 assert.equal(app.status, 200)
 assert.match(app.body, /Try a sample town hall/)
 const config = await request('/config')
-assert.deepEqual(JSON.parse(config.body), { live: false })
+assert.deepEqual(JSON.parse(config.body), { live: false, accounts: true, signedIn: false })
 
 function openSocket(mode, verify) {
   return new Promise((resolve, reject) => {
@@ -85,6 +86,8 @@ await Promise.all([chromium, webkit].map(async engine => {
       ignoreHTTPSErrors: true,
     })
     await page.goto(origin)
+    await page.getByRole('link', { name: 'Continue with Google' }).waitFor()
+    await page.getByRole('button', { name: 'Continue with email' }).waitFor()
     await page.getByRole('button', { name: 'Try a sample town hall' }).click()
     await page.locator('.card').first().getByText('Checking…').waitFor({ timeout: 6000 })
     console.log(`${engine.name()} opened the sample WebSocket from the app.`)
