@@ -99,6 +99,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (Boolean(TLS_CERT_FILE) !== Boolean(TLS_KEY_FILE)) {
     throw new Error('Set both TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.')
   }
+  if (OPENAI_API_KEY && (process.env.NODE_ENV === 'production' || !['localhost', '127.0.0.1', '::1'].includes(HOST))) {
+    throw new Error('Unrestricted live listening requires a loopback development server.')
+  }
   const tls = TLS_CERT_FILE && { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) }
   const provider = OPENAI_API_KEY ? openAIProvider(OPENAI_API_KEY) : undefined
   createApp({ provider, tls, revision: FACTCHECKER_REVISION }).listen(Number(PORT), HOST, () => {

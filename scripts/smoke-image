@@ -14,14 +14,9 @@ cleanup() {
 }
 trap cleanup EXIT
 export FACTCHECKER_DOMAIN=localhost
-export FACTCHECKER_PILOT_USER=smoke
 export FACTCHECKER_HTTP_BIND=127.0.0.1:
 export FACTCHECKER_HTTPS_BIND=127.0.0.1:
-export OPENAI_API_KEY=
-# The smoke password is synthetic and exists only in the transient stack.
-export FACTCHECKER_PILOT_PASSWORD_HASH=placeholder
 touch "$temp/runtime.env"
-FACTCHECKER_PILOT_PASSWORD_HASH=$("${compose[@]}" run --rm --no-deps proxy caddy hash-password --plaintext smoke-only)
 
 "${compose[@]}" up --detach --wait --wait-timeout 90
 published=$("${compose[@]}" port proxy 443)

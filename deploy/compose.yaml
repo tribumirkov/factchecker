@@ -2,8 +2,6 @@ services:
   app:
     image: "${FACTCHECKER_IMAGE:?Set the application image}"
     platform: linux/amd64
-    environment:
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -14,7 +12,7 @@ services:
       timeout: 3s
       retries: 5
   proxy:
-    image: "${FACTCHECKER_PROXY_IMAGE:?Set the pilot proxy image}"
+    image: "${FACTCHECKER_PROXY_IMAGE:?Set the proxy image}"
     platform: linux/amd64
     restart: unless-stopped
     depends_on:
@@ -22,8 +20,6 @@ services:
         condition: service_healthy
     environment:
       FACTCHECKER_DOMAIN: "${FACTCHECKER_DOMAIN:?Set the HTTPS hostname}"
-      FACTCHECKER_PILOT_USER: "${FACTCHECKER_PILOT_USER:?Set the pilot username}"
-      FACTCHECKER_PILOT_PASSWORD_HASH: "${FACTCHECKER_PILOT_PASSWORD_HASH:?Set the pilot password hash}"
     ports:
       - "${FACTCHECKER_HTTP_BIND:-80}:80"
       - "${FACTCHECKER_HTTPS_BIND:-443}:443"

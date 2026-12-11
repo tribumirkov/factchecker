@@ -7,7 +7,6 @@ import WebSocket from 'ws'
 const [, , port, caPath, expectedRevision] = process.argv
 const origin = `https://localhost:${port}`
 const ca = readFileSync(caPath)
-const authorization = 'Basic ' + Buffer.from('smoke:smoke-only').toString('base64')
 
 function request(path, headers) {
   return new Promise((resolve, reject) => {
@@ -26,17 +25,16 @@ function request(path, headers) {
 const health = await request('/health')
 assert.equal(health.status, 200)
 assert.deepEqual(JSON.parse(health.body), { status: 'ok', revision: expectedRevision })
-assert.equal((await request('/')).status, 401)
-const app = await request('/', { authorization })
+const app = await request('/')
 assert.equal(app.status, 200)
 assert.match(app.body, /Try a sample town hall/)
-const config = await request('/config', { authorization })
+const config = await request('/config')
 assert.deepEqual(JSON.parse(config.body), { live: false })
 
-function openSample(headers, verify) {
+function openSocket(mode, verify) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`wss://localhost:${port}/session?mode=sample`, {
-      headers: { Origin: origin, ...headers }, ca, family: 4, handshakeTimeout: 5000
+    const socket = new WebSocket(`wss://localhost:${port}/session?mode=${mode}`, {
+      headers: { Origin: origin }, ca, family: 4, handshakeTimeout: 5000
     })
     const events = []
     const timer = setTimeout(() => {
@@ -68,15 +66,15 @@ function openSample(headers, verify) {
   })
 }
 
-await openSample({}, (_, status) => assert.equal(status, 401))
-await openSample({ authorization }, (events, status) => {
+await openSocket('live', (_, status) => assert.equal(status, 403))
+await openSocket('sample', (events, status) => {
   assert.equal(status, 101)
   assert.equal(events[0].type, 'ready')
   assert.equal(events.at(-1).type, 'done')
   assert.equal(events.filter(event => event.type === 'claim').length, 4)
   assert.equal(events.filter(event => event.type === 'result').length, 4)
 })
-console.log('Verified release revision, HTTPS, pilot access and WebSocket replay through Caddy.')
+console.log('Verified release revision, HTTPS, restricted live access and WebSocket replay through Caddy.')
 
 await Promise.all([chromium, webkit].map(async engine => {
   const browser = await engine.launch()
@@ -85,12 +83,11 @@ await Promise.all([chromium, webkit].map(async engine => {
       viewport: { width: 390, height: 844 },
       // The Node probes above verify the test CA. The browsers use an isolated temporary context.
       ignoreHTTPSErrors: true,
-      httpCredentials: { username: 'smoke', password: 'smoke-only', origin }
     })
     await page.goto(origin)
     await page.getByRole('button', { name: 'Try a sample town hall' }).click()
     await page.locator('.card').first().getByText('Checking…').waitFor({ timeout: 6000 })
-    console.log(`${engine.name()} opened the authenticated WebSocket from the app.`)
+    console.log(`${engine.name()} opened the sample WebSocket from the app.`)
   } finally {
     await browser.close()
   }
