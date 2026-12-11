@@ -1,0 +1,19 @@
+{
+	admin off
+	skip_install_trust
+}
+
+{$FACTCHECKER_DOMAIN} {
+	handle /health {
+		reverse_proxy app:4173
+	}
+
+	handle {
+		basic_auth {
+			{$FACTCHECKER_PILOT_USER} {$FACTCHECKER_PILOT_PASSWORD_HASH}
+		}
+		reverse_proxy app:4173 {
+			header_up -Authorization
+		}
+	}
+}

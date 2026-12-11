@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!client/
+!client/**
+!server/
+!server/**
+**/.env*
+**/*.sqlite*
+**/.DS_Store
+**/*.md

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+root=${1:?Pass the absolute deployment directory}
+action=${2:?Use deploy or rollback}
+shift 2
+state="$root/active"
+image_pattern='^ghcr\.io/tribumirkov/factchecker@sha256:[0-9a-f]{64}$'
+proxy_pattern='^ghcr\.io/tribumirkov/factchecker-proxy@sha256:[0-9a-f]{64}$'
+revision_pattern='^[0-9a-f]{40}$'
+
+if [[ ! -r "$root/runtime.env" ]]; then
+  printf '%s\n' 'The host needs runtime.env before activation.' >&2
+  exit 1
+fi
+
+exec 9>"$root/rollout.lock"
+flock -n 9 || { printf '%s\n' 'A release is already in progress.' >&2; exit 1; }
+current=
+previous=
+if [[ -f "$state" ]]; then
+  { read -r current; read -r previous; } <"$state"
+fi
+
+case "$action" in
+  deploy)
+    revision=${1:?Pass a commit SHA}
+    image=${2:?Pass the immutable image digest}
+    proxy=${3:?Pass the immutable proxy image digest}
+    [[ $revision =~ $revision_pattern && $image =~ $image_pattern && $proxy =~ $proxy_pattern ]] || exit 1
+    dir="$root/releases/$revision"
+    test -f "$dir/compose.yaml"
+    test -f "$dir/Caddyfile"
+    refs=$(printf '%s\n%s' "$image" "$proxy")
+    if [[ -f "$dir/images" && $(<"$dir/images") != "$refs" ]]; then
+      printf '%s\n' 'A release cannot change its image digest.' >&2
+      exit 1
+    fi
+    printf '%s\n' "$refs" >"$dir/images"
+    ;;
+  rollback)
+    revision=$previous
+    [[ $revision =~ $revision_pattern ]] || { printf '%s\n' 'No previous release is recorded.' >&2; exit 1; }
+    ;;
+  *)
+    printf '%s\n' 'Use deploy or rollback.' >&2
+    exit 1
+    ;;
+esac
+
+compose() {
+  local release=$1
+  shift
+  local ref proxy_ref
+  { read -r ref && read -r proxy_ref; } <"$root/releases/$release/images" || return 1
+  [[ $ref =~ $image_pattern && $proxy_ref =~ $proxy_pattern ]] || return 1
+  FACTCHECKER_IMAGE="$ref" FACTCHECKER_PROXY_IMAGE="$proxy_ref" docker compose --project-name factchecker \
+    --env-file "$root/runtime.env" --file "$root/releases/$release/compose.yaml" "$@"
+}
+
+activate() {
+  local release=$1 domain body
+  [[ $release =~ $revision_pattern ]] || return 1
+  compose "$release" up --detach --wait --wait-timeout 90 || return 1
+  domain=$(compose "$release" exec -T proxy printenv FACTCHECKER_DOMAIN) || return 1
+  body=$(curl --fail --silent --show-error --max-time 6 --retry 6 --retry-all-errors \
+    --retry-max-time 65 "https://$domain/health") || return 1
+  grep -Fq "\"revision\":\"$release\"" <<<"$body"
+}
+
+restore() {
+  if [[ -n $current ]]; then
+    printf 'Restoring %s\n' "$current" >&2
+    activate "$current" || { printf '%s\n' 'Could not restore the prior release.' >&2; return 1; }
+  else
+    compose "$revision" stop
+  fi
+}
+
+if ! activate "$revision"; then
+  printf 'Release %s failed its HTTPS health check.\n' "$revision" >&2
+  restore
+  exit 1
+fi
+
+if [[ $revision != "$current" ]]; then
+  if ! { pending=$(mktemp "$root/.active.XXXXXX") &&
+    printf '%s\n%s\n' "$revision" "$current" >"$pending" && mv "$pending" "$state"; }; then
+    if [[ -n $pending ]]; then rm -f "$pending"; fi
+    restore
+    exit 1
+  fi
+fi
+printf 'Active release %s\n' "$revision"
