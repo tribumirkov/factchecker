@@ -25,7 +25,10 @@ test('keeps claims in speech order, preserves scroll and displays source links',
   ])
   await expect(cards.first()).toContainText('Contradicted')
   await expect(cards.last()).toContainText('Unclear')
-  await expect(cards.getByRole('link')).toHaveCount(4)
+  await expect(cards.getByRole('link')).toHaveCount(0)
+  await expect(cards.first().locator('.domains')).toContainText('census.gov')
+  await expect(cards.first().locator('.brief')).toContainText('689,545')
+  await cards.first().locator('summary').click()
   await expect(cards.first().getByRole('link', { name: 'U.S. Census Bureau' })).toHaveAttribute('href', /^https:\/\/www\.census\.gov\//)
 
   await page.getByRole('button', { name: 'Clear session' }).click()
@@ -62,7 +65,7 @@ test('reports permission denial and lets the listener retry', async ({ page }) =
   await expect(start).toBeEnabled()
 })
 
-test('sends synthetic mic audio through the worklet and releases the track on Stop', async ({ page }) => {
+async function syntheticMic(page) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'wakeLock', {
       value: {
@@ -87,7 +90,10 @@ test('sends synthetic mic audio through the worklet and releases the track on St
       return stream.stream
     }
   })
+}
 
+test('sends synthetic mic audio through the worklet and releases the track on Stop', async ({ page }) => {
+  await syntheticMic(page)
   await page.goto('http://127.0.0.1:4175/')
   await page.getByRole('button', { name: 'Start listening' }).click()
   await expect(page.getByText('Listening', { exact: true })).toBeVisible()
@@ -100,6 +106,71 @@ test('sends synthetic mic audio through the worklet and releases the track on St
   expect(await page.evaluate(() => window.testMicTrack.readyState)).toBe('ended')
   await expect.poll(() => page.evaluate(() => window.testScreenAwake)).toBe(false)
   await expect(card).toContainText('Supported')
+  await card.locator('summary').click()
   await expect(card.getByRole('link', { name: 'U.S. House of Representatives' })).toBeVisible()
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
+})
+
+async function signIn(page, request, email) {
+  await page.getByRole('button', { name: 'Continue with email' }).click()
+  await page.getByLabel('Email address').fill(email)
+  await page.getByRole('button', { name: 'Send code' }).click()
+  await expect(page.getByLabel('Six-digit code')).toBeVisible()
+  const message = await request.get('http://127.0.0.1:4177/?to=' + encodeURIComponent(email))
+  expect(message.ok()).toBe(true)
+  await page.getByLabel('Six-digit code').fill(await message.text())
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Start listening' })).toBeEnabled()
+}
+
+test('email sign-in, opt-in capture, private history, fresh home and deletion', async ({ page, request }, info) => {
+  const email = info.project.name + '@example.test'
+  const history = page.getByRole('button', { name: 'History', exact: true })
+  const logOut = page.getByRole('button', { name: 'Log out' })
+  const home = page.getByRole('button', { name: 'Start listening' })
+  const saved = page.getByRole('dialog').locator('.card')
+  await syntheticMic(page)
+  await page.goto('http://127.0.0.1:4176/')
+  await signIn(page, request, email)
+  expect(await page.evaluate(() => Boolean(window.testMicTrack))).toBe(false)
+  await home.click()
+  await expect(page.locator('#cards')).toContainText('Checking…', { timeout: 10000 })
+  await page.getByRole('button', { name: 'Stop listening' }).click()
+  await expect(page.locator('#cards')).toContainText('Supported')
+  await logOut.click()
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible()
+  await expect(page.locator('.card')).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'Continue with Google' }).click()
+  await history.click()
+  await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
+  await page.getByRole('button', { name: 'Back' }).click()
+  await logOut.click()
+  await signIn(page, request, email)
+  await expect(page.locator('#cards .card')).toHaveCount(0)
+  await history.click()
+  await expect(saved).toHaveCount(1)
+  await expect(saved).toContainText('435 seats')
+  await saved.locator('summary').click()
+  await expect(saved.getByRole('link')).toHaveAttribute('href', /^https:\/\/www\.house\.gov\//)
+  await saved.locator('summary').press('Enter')
+  await expect(saved.getByRole('link')).toHaveCount(0)
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Delete history' }).click()
+  await expect(saved).toHaveCount(0)
+  await page.getByRole('button', { name: 'Back' }).click()
+  await page.reload()
+  await expect(home).toBeEnabled()
+  await history.click()
+  await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
+})
+
+test('sign-in controls fit tablet and desktop without horizontal scrolling', async ({ page }) => {
+  await page.goto('http://127.0.0.1:4176/')
+  for (const [width, height] of [[320, 568], [844, 390], [820, 1180], [1440, 900]]) {
+    await page.setViewportSize({ width, height })
+    await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Continue with email' })).toBeInViewport()
+    expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true)
+  }
 })

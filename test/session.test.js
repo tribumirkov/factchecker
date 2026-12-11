@@ -21,6 +21,7 @@ test('captures a bounded WAV after speech and ignores silence', () => {
   for (let index = 0; index < 6; index++) assert.equal(buffer.push(quiet), undefined)
   const segment = buffer.push(quiet)
   assert.equal(segment.atMs, 1200)
+  assert.equal(segment.durationMs, 1400)
   assert.equal(segment.wav.toString('ascii', 0, 4), 'RIFF')
   assert.equal(segment.wav.readUInt32LE(24), sampleRate)
   assert.equal(segment.wav.readUInt32LE(40), 14 * frameBytes)
@@ -86,6 +87,24 @@ test('discards a pending transcript when capture stops', async (t) => {
   transcript.resolve('A late result')
   await setImmediate()
   assert.deepEqual(events.map(event => event.type), ['stopped', 'done'])
+})
+
+test('exhausted daily research allowance stops capture before a paid check starts', async t => {
+  const events = []
+  const charges = []
+  const session = liveSession({
+    transcribe: async () => 'The House has 435 seats.',
+    select: async text => [{ excerpt: text, claim: text }],
+    verify: async () => assert.fail('A paid check started after the account reached its limit')
+  }, event => events.push(event), (kind, amount) => {
+    charges.push([kind, amount])
+    return kind === 'audio'
+  })
+  t.after(() => session.close())
+  sendSpeech(session)
+  await setImmediate()
+  assert.deepEqual(charges, [['audio', 1100], ['research', 1]])
+  assert.deepEqual(events.map(event => event.type), ['notice', 'stopped', 'done'])
 })
 
 test('stopping the sample finishes only cards already shown', async (t) => {

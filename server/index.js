@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { pathToFileURL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
+import { configuredAccounts, json } from './accounts.js'
 import { frameBytes } from './audio.js'
 import { openAIProvider } from './provider.js'
 import { liveSession, sampleSession } from './session.js'
@@ -11,13 +12,16 @@ const root = new URL('../', import.meta.url)
 const fixture = JSON.parse(readFileSync(new URL('./sample-town-hall.json', import.meta.url), 'utf8'))
 const assets = new Map([
   ['/', ['client/index.html', 'text/html']],
+  ['/google-g.png', ['client/google-g.png', 'image/png']],
   ['/style.css', ['client/style.css', 'text/css']],
   ['/app.js', ['dist/app.js', 'text/javascript']],
+  ['/card.js', ['dist/card.js', 'text/javascript']],
+  ['/account.js', ['dist/account.js', 'text/javascript']],
   ['/capture.js', ['dist/capture.js', 'text/javascript']],
   ['/pcm.js', ['client/pcm.js', 'text/javascript']]
 ])
 
-export function createApp({ provider, tls, revision = 'local' } = {}) {
+export function createApp({ provider, accounts, tls, revision = 'local' } = {}) {
   const assetsByPath = new Map([...assets].map(([url, [path, mime]]) =>
     [url, { body: readFileSync(new URL(path, root)), mime }]))
   const serve = (request, response) => {
@@ -27,6 +31,15 @@ export function createApp({ provider, tls, revision = 'local' } = {}) {
     response.setHeader('Referrer-Policy', 'no-referrer')
     response.setHeader('Content-Security-Policy',
       "default-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    response.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()')
+    if (accounts && (path === '/history' || path?.startsWith('/auth/'))) {
+      void accounts.handle(request, response, path, digest => {
+        for (const socket of sockets.clients) {
+          if (socket.digest === digest) socket.terminate()
+        }
+      }).catch(() => json(response, 503, { ok: false }))
+      return
+    }
     if (request.method !== 'GET') {
       response.writeHead(405, { Allow: 'GET' }).end()
       return
@@ -37,8 +50,12 @@ export function createApp({ provider, tls, revision = 'local' } = {}) {
       return
     }
     if (path === '/config') {
-      response.writeHead(200, { 'Content-Type': 'application/json' })
-        .end(JSON.stringify({ live: Boolean(provider) }))
+      try {
+        const signedIn = Boolean(accounts?.account(request))
+        json(response, 200, { live: Boolean(provider) && (!accounts || signedIn), accounts: Boolean(accounts), signedIn })
+      } catch {
+        json(response, 503, { ok: false })
+      }
       return
     }
     const asset = assetsByPath.get(path)
@@ -46,7 +63,8 @@ export function createApp({ provider, tls, revision = 'local' } = {}) {
       response.writeHead(404).end()
       return
     }
-    response.writeHead(200, { 'Content-Type': `${asset.mime}; charset=utf-8` }).end(asset.body)
+    const type = asset.mime.startsWith('text/') ? asset.mime + '; charset=utf-8' : asset.mime
+    response.writeHead(200, { 'Content-Type': type }).end(asset.body)
   }
   const server = tls ? createHttpsServer(tls, serve) : createServer(serve)
   const sockets = new WebSocketServer({ noServer: true, maxPayload: frameBytes, perMessageDeflate: false })
@@ -55,21 +73,52 @@ export function createApp({ provider, tls, revision = 'local' } = {}) {
     const mode = new URLSearchParams(query).get('mode')
     const { origin, host } = request.headers
     const sameOrigin = origin === `https://${host}` || origin === `http://${host}`
-    const allowed = mode === 'sample' || (mode === 'live' && provider)
-    if (path !== '/session' || !sameOrigin || !allowed || sockets.clients.size >= 8) {
+    let member
+    if (mode === 'live' && accounts && origin === accounts.origin) {
+      try { member = accounts.account(request) } catch { /* Deny on storage failure. */ }
+    }
+    const local = !accounts && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+    const allowed = mode === 'sample' || (mode === 'live' && provider && (member || local))
+    const peers = [...sockets.clients].filter(client => client.mode === mode)
+    const full = peers.length >= (mode === 'live' ? 8 : 32)
+    const duplicate = member && peers.some(client => client.owner === member.owner && client.readyState === WebSocket.OPEN)
+    if (path !== '/session' || !sameOrigin || !allowed || full || duplicate) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
 
     sockets.handleUpgrade(request, socket, head, connection => {
+      const started = Date.now()
+      const claims = new Map()
+      const debit = member && ((kind, amount) => accounts.store.take(member.owner, kind, amount, Date.now()))
+      connection.mode = mode
+      if (member) {
+        connection.digest = member.digest
+        connection.owner = member.owner
+      }
       function send(event) {
         if (connection.readyState !== WebSocket.OPEN) return
+        if (member && event.type === 'claim') claims.set(event.id, event)
+        if (member && event.type === 'result') {
+          const claim = claims.get(event.id)
+          claims.delete(event.id)
+          try {
+            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt, event)
+          } catch {
+            connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
+          }
+        }
         connection.send(JSON.stringify(event))
         if (event.type === 'done') connection.close()
       }
-      const session = mode === 'sample' ? sampleSession(fixture.turns, send) : liveSession(provider, send)
+      const session = mode === 'sample' ? sampleSession(fixture.turns, send) : liveSession(provider, send, debit)
+      const expiry = member && setTimeout(() => connection.terminate(),
+        Math.min(member.expires - Date.now(), 61 * 60 * 1000))
       connection.on('error', () => connection.terminate())
-      connection.once('close', () => session.close())
+      connection.once('close', () => {
+        clearTimeout(expiry)
+        session.close()
+      })
       connection.on('message', (data, isBinary) => {
         if (isBinary) session.audio?.(data)
         else if (data.toString() === 'stop') session.stop?.()
@@ -88,7 +137,11 @@ export function createApp({ provider, tls, revision = 'local' } = {}) {
       connection.ping()
     }
   }, 15000).unref()
-  server.on('close', () => clearInterval(heartbeat))
+  server.on('close', () => {
+    clearInterval(heartbeat)
+    for (const connection of sockets.clients) connection.terminate()
+    accounts?.close()
+  })
   return server
 }
 
@@ -99,12 +152,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (Boolean(TLS_CERT_FILE) !== Boolean(TLS_KEY_FILE)) {
     throw new Error('Set both TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.')
   }
-  if (OPENAI_API_KEY && (process.env.NODE_ENV === 'production' || !['localhost', '127.0.0.1', '::1'].includes(HOST))) {
-    throw new Error('Unrestricted live listening requires a loopback development server.')
-  }
   const tls = TLS_CERT_FILE && { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) }
   const provider = OPENAI_API_KEY ? openAIProvider(OPENAI_API_KEY) : undefined
-  createApp({ provider, tls, revision: FACTCHECKER_REVISION }).listen(Number(PORT), HOST, () => {
+  const local = ['127.0.0.1', 'localhost', '::1'].includes(HOST)
+  const accounts = process.env.FACTCHECKER_ORIGIN || process.env.NODE_ENV === 'production' || !local
+    ? configuredAccounts(process.env) : undefined
+  createApp({ provider, accounts, tls, revision: FACTCHECKER_REVISION }).listen(Number(PORT), HOST, () => {
     console.log(`Factchecker listening on ${tls ? 'https' : 'http'}://${HOST}:${PORT}`)
   })
 }

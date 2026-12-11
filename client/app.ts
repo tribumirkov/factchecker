@@ -1,13 +1,9 @@
 import { keepScreenAwake, openMicrophone } from './capture.js'
-import type { SessionEvent, Status } from './events.js'
+import { byId, setupAccount } from './account.js'
+import { claimCard } from './card.js'
+import type { SessionEvent } from './events.js'
 
 type Mode = 'idle' | 'connecting' | 'live' | 'sample' | 'review'
-type Card = { verdict: HTMLSpanElement; detail: HTMLParagraphElement }
-
-function byId<T extends HTMLElement>(id: string) {
-  return document.getElementById(id) as T
-}
-
 const feed = byId<HTMLElement>('feed')
 const cards = byId<HTMLOListElement>('cards')
 const empty = byId<HTMLElement>('empty')
@@ -15,13 +11,9 @@ const primary = byId<HTMLButtonElement>('primary')
 const secondary = byId<HTMLButtonElement>('secondary')
 const latest = byId<HTMLButtonElement>('latest')
 const notice = byId<HTMLParagraphElement>('notice')
-const cardById = new Map<string, Card>()
-const labels: Record<Status, string> = {
-  supported: '✓ Supported',
-  contradicted: '✕ Contradicted',
-  unclear: '? Unclear',
-  unavailable: 'Couldn’t check'
-}
+const cardById = new Map<string, ReturnType<typeof claimCard>>()
+let signedIn = false
+let signInRequired = false
 
 let mode: Mode = 'idle'
 let liveAvailable = false
@@ -37,6 +29,7 @@ let newBelow = false
 function render() {
   const status = byId('session-status')
   status.dataset.state = mode
+  document.body.dataset.mode = mode
   status.textContent = {
     idle: 'Ready',
     connecting: 'Starting',
@@ -46,8 +39,13 @@ function render() {
   }[mode]
 
   const active = mode === 'live' || mode === 'sample' || mode === 'connecting'
+  const login = signInRequired && mode === 'idle'
+  byId('account').hidden = !signedIn || active || (mode === 'review' && !finished)
+  status.hidden = !byId('account').hidden || login
+  byId('signin').hidden = !login
+  primary.hidden = login
   primary.dataset.stop = String(active)
-  primary.disabled = mode === 'idle' && !liveAvailable
+  primary.disabled = (mode === 'idle' && !liveAvailable) || (mode === 'review' && !finished)
   primary.textContent = {
     idle: 'Start listening',
     connecting: 'Cancel',
@@ -55,7 +53,7 @@ function render() {
     sample: 'Stop sample',
     review: liveAvailable ? 'Start new session' : 'Replay sample'
   }[mode]
-  secondary.hidden = active
+  secondary.hidden = active || (mode === 'review' && !finished)
   secondary.textContent = mode === 'idle' ? 'Try a sample town hall' : 'Clear session'
 
   empty.hidden = cardById.size > 0
@@ -70,17 +68,24 @@ function render() {
     review: 'No claims captured'
   }[mode]
   byId('empty-copy').textContent = {
-    idle: 'Follow the claims in a public talk and see what the sources say.',
+    idle: login ? 'Sign in to check a public talk as it happens and keep the evidence in your history.'
+      : 'Follow the claims in a public talk and see what the sources say.',
     connecting: 'Allow microphone access when your browser asks.',
     live: 'Checkable statements will appear here as the speaker talks.',
     sample: 'Watch checks appear from a sample public talk.',
     review: 'You can start another session at any time.'
   }[mode]
-  byId('footnote').textContent = mode === 'live' || (mode === 'idle' && liveAvailable)
-    ? 'Keep this screen open. Audio is sent for cloud transcription.'
-    : mode === 'idle' && !liveAvailable
-      ? (originSupportsMic ? 'Live listening requires a server API key.' : 'Live listening requires HTTPS or localhost.')
-      : ''
+  let note = ''
+  if (mode === 'live') note = 'Microphone on · Keep this screen open.'
+  else if (login) note = 'New here? Signing in creates your account.'
+  else if (mode === 'idle' && liveAvailable) {
+    note = 'Audio goes to OpenAI for transcription.' + (signedIn ? ' Checked excerpts and results are saved in History.' : '')
+  } else if (mode === 'idle') {
+    note = originSupportsMic ? 'Live listening is unavailable. Try the sample below.' : 'Open the secure site to use the microphone.'
+  } else if (mode === 'review' && signedIn && !fromSample) {
+    note = 'Clearing this view keeps completed checks in History.'
+  } else if (mode === 'sample') note = 'Sample only · Microphone off'
+  byId('footnote').textContent = note
 }
 
 function say(message = '') {
@@ -130,31 +135,9 @@ function changeFeed(mutate: () => void, appended = false) {
 function addClaim(event: Extract<SessionEvent, { type: 'claim' }>) {
   if (cardById.has(event.id)) return
   changeFeed(() => {
-    const item = document.createElement('li')
-    item.className = 'card'
-    const head = document.createElement('div')
-    head.className = 'card-top'
-    const verdict = document.createElement('span')
-    verdict.className = 'verdict'
-    const spinner = document.createElement('span')
-    spinner.className = 'spinner'
-    spinner.setAttribute('aria-hidden', 'true')
-    verdict.append(spinner, 'Checking…')
-    const time = document.createElement('time')
-    const seconds = Math.floor(event.atMs / 1000)
-    time.dateTime = `PT${seconds}S`
-    time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-    head.append(verdict, time)
-    const quote = document.createElement('blockquote')
-    quote.dir = 'auto'
-    quote.textContent = `“${event.excerpt}”`
-    const detail = document.createElement('p')
-    detail.className = 'explanation'
-    detail.dir = 'auto'
-    detail.hidden = true
-    item.append(head, quote, detail)
-    cards.append(item)
-    cardById.set(event.id, { verdict, detail })
+    const card = claimCard(event.excerpt, event.atMs)
+    cards.append(card.item)
+    cardById.set(event.id, card)
     pending++
   }, true)
 }
@@ -163,25 +146,7 @@ function setResult(event: Extract<SessionEvent, { type: 'result' }>) {
   const card = cardById.get(event.id)
   if (!card || card.verdict.dataset.status) return
   changeFeed(() => {
-    card.verdict.dataset.status = event.status
-    card.verdict.textContent = labels[event.status]
-    const detail = card.detail
-    let offset = 0
-    for (const { url, title, offset: segmentEnd } of event.sources) {
-      let target: URL
-      try { target = new URL(url) } catch { continue }
-      if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password) continue
-      const link = document.createElement('a')
-      link.href = target.href
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.className = 'source'
-      link.textContent = title
-      detail.append(event.explanation.slice(offset, segmentEnd), link)
-      offset = segmentEnd
-    }
-    detail.append(event.explanation.slice(offset))
-    detail.hidden = false
+    card.finish(event)
     pending--
   })
 }
@@ -277,7 +242,14 @@ async function start(next: 'live' | 'sample') {
   })
   socket.addEventListener('close', () => {
     clearTimeout(connectionTimer)
-    if (current === generation && !finished) endUnexpectedly('The listening connection was interrupted.')
+    if (current !== generation || finished) return
+    endUnexpectedly(ready ? 'The listening connection was interrupted.'
+      : 'Couldn’t connect. Check that you’re not already listening on another device.')
+    if (signedIn) {
+      void fetch('/config').then(async response => {
+        if (response.ok && !(await response.json()).signedIn && current === generation) location.replace('/')
+      }).catch(() => { /* Keep the retry control available when offline. */ })
+    }
   })
 
   if (!capture) return
@@ -290,7 +262,7 @@ async function start(next: 'live' | 'sample') {
       }
       socket.send(frame)
     }, () => {
-      if (current !== generation || mode !== 'live') return
+      if (current !== generation || (mode !== 'live' && mode !== 'connecting')) return
       say('Microphone access ended.')
       stopListening()
     })
@@ -330,19 +302,24 @@ feed.addEventListener('scroll', () => {
   }
 }, { passive: true })
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && mode === 'live') {
+  if (document.hidden && (mode === 'live' || mode === 'connecting')) {
     say('Listening stopped when the screen left the foreground.')
     stopListening()
   }
 })
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload()
+})
 window.addEventListener('pagehide', () => {
+  byId('saved').replaceChildren()
   reset()
   render()
 })
 
 try {
-  const response = await fetch('/config')
-  const config = await response.json() as { live: boolean }
+  const config = await setupAccount(say, reset)
+  signedIn = config.signedIn
+  signInRequired = config.accounts && !signedIn
   liveAvailable = config.live && originSupportsMic
 } catch {
   say('Could not load the listening settings.')

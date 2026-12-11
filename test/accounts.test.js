@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import WebSocket from 'ws'
+import { configuredAccounts, createAccounts } from '../server/accounts.js'
+import { createApp } from '../server/index.js'
+import { hash, openStore, sessionSeconds } from '../server/store.js'
+
+const email = 'reader@example.test'
+const result = { status: 'supported', explanation: 'A synthetic check.', sources: [] }
+
+test('durable sessions, account isolation, pagination, expiry and erasure', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'factchecker-'))
+  const database = join(dir, 'test.sqlite')
+  let store = openStore(database)
+  t.after(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const now = Date.now()
+  const key = store.login({ subject: 'email:' + email }, now)
+  const { owner } = store.session(key, now)
+  for (let i = 0; i < 27; i++) store.save(owner, now + i, 'Claim ' + i, result)
+  store.save(owner, now, 'Failed', { ...result, status: 'unavailable' })
+  store.close()
+  store = openStore(database)
+  assert.equal(store.session(key, now).owner, owner)
+  const page = store.history(owner)
+  assert.equal(page.items.length, 25)
+  assert.equal(page.items[0].excerpt, 'Claim 26')
+  assert.deepEqual(store.history(owner, page.next).items.map(c => c.excerpt), ['Claim 1', 'Claim 0'])
+  const other = store.session(store.login({ subject: 'google:second' }, now), now)
+  assert.deepEqual(store.history(other.owner).items, [])
+  store.clear(other.owner)
+  assert.equal(store.history(owner).items.length, 25)
+  store.clear(owner)
+  assert.equal(store.history(owner).items.length, 0)
+  assert.equal(store.session(key, now + sessionSeconds * 1000), undefined)
+})
+
+test('verified Gmail and email code logins resolve to one history and Google sub remains stable', t => {
+  const store = openStore(':memory:')
+  t.after(() => store.close())
+  const owner = identity => store.session(store.login(identity, 0), 0).owner
+  const byEmail = owner({ subject: 'email:example@gmail.com' })
+  assert.equal(owner({ subject: 'google:123', gmail: 'example@gmail.com' }), byEmail)
+  assert.equal(owner({ subject: 'google:123' }), byEmail)
+  assert.notEqual(owner({ subject: 'google:321' }), byEmail)
+})
+
+test('site and member limits are atomic and reset at the UTC date boundary', t => {
+  const store = openStore(':memory:', { minutes: 1, checks: 1, siteChecks: 2 })
+  t.after(() => store.close())
+  assert.equal(store.take('one', 'research', 1, 0), true)
+  assert.equal(store.take('one', 'research', 1, 0), false)
+  assert.equal(store.take('two', 'research', 1, 0), true)
+  assert.equal(store.take('three', 'research', 1, 0), false)
+  assert.equal(store.take('one', 'audio', 60001, 0), false)
+  assert.equal(store.take('one', 'audio', 60000, 0), true)
+  assert.equal(store.take('one', 'research', 1, 86400000), true)
+  assert.throws(() => openStore(':memory:', { checks: NaN }))
+})
+
+test('production requires a secure origin, provider keys and storage', () => {
+  const config = {
+    NODE_ENV: 'production', FACTCHECKER_ORIGIN: 'https://example.test', FACTCHECKER_DB: ':memory:',
+    GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test', OPENAI_API_KEY: 'test',
+    RESEND_API_KEY: 'test', EMAIL_FROM: 'test@example.test'
+  }
+  for (const setting of Object.keys(config).filter(k => k !== 'NODE_ENV')) {
+    assert.throws(() => configuredAccounts({ ...config, [setting]: '' }))
+  }
+  assert.throws(() => configuredAccounts({ ...config, FACTCHECKER_ORIGIN: 'http://localhost' }))
+  configuredAccounts(config).close()
+})
+
+async function fixture(t) {
+  let now = Date.now()
+  let code
+  let flow
+  const store = openStore(':memory:')
+  // Bind an ephemeral port first so the expected origin includes the real port.
+  const gate = {}
+  const server = createApp({ provider: {}, accounts: gate })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  Object.assign(gate, createAccounts({
+    origin, store, now: () => now,
+    async sendCode(to, digits) {
+      assert.equal(to, email)
+      code = digits
+    },
+    google: {
+      async authorizationURL(params) {
+        flow = params
+        return 'https://accounts.example.test'
+      },
+      async verify(url, { verifier, state, nonce }) {
+        assert.equal(hash(verifier), flow.challenge)
+        assert.equal(state, flow.state)
+        assert.equal(nonce, flow.nonce)
+        assert.equal(url.searchParams.get('code'), 'synthetic')
+        return { subject: 'google:abc' }
+      }
+    }
+  }))
+  t.after(() => server.close())
+  function call(path, { method = 'GET', body, cookie = '', from = origin } = {}) {
+    return fetch(origin + path, {
+      method, redirect: 'manual', headers: { origin: from, cookie, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body)
+    })
+  }
+  const start = () => call('/auth/email', { method: 'POST', body: { email } })
+  const verify = (cookie, digits = code) => call('/auth/verify', { method: 'POST', cookie, body: { code: digits } })
+  function live(cookie, from = origin) {
+    return new WebSocket(origin.replace('http:', 'ws:') + '/session?mode=live', { origin: from, headers: { cookie } })
+  }
+  return { call, start, verify, live, state: () => flow.state, wait: ms => { now += ms } }
+}
+
+function cookie(response) {
+  const header = response.headers.getSetCookie()[0]
+  assert.match(header, /HttpOnly; SameSite=Lax/)
+  return header.split(';')[0]
+}
+
+test('codes require the requesting browser, expire, limit attempts and cannot be replayed', async t => {
+  const { call, start, wait, verify } = await fixture(t)
+  assert.equal((await call('/auth/email', { method: 'POST', body: { email }, from: 'https://example.test' })).status, 403)
+  const first = cookie(await start())
+  assert.equal((await start()).status, 429)
+  assert.equal((await verify('')).status, 410)
+  for (let i = 0; i < 5; i++) assert.equal((await verify(first, 'x')).status, i < 4 ? 400 : 410)
+  assert.equal((await verify(first)).status, 410)
+  wait(61000)
+  const expired = cookie(await start())
+  wait(600001)
+  assert.equal((await verify(expired)).status, 410)
+  const current = cookie(await start())
+  assert.equal((await verify(current)).status, 200)
+  assert.equal((await verify(current)).status, 410)
+  assert.equal((await start()).status, 200)
+  assert.equal((await start()).status, 429)
+})
+
+test('Google callbacks are bound to a single browser, state and PKCE challenge', async t => {
+  const { call, state } = await fixture(t)
+  const transaction = cookie(await call('/auth/google'))
+  const path = '/auth/google/callback?code=synthetic&state=' + state()
+  const callback = () => call(path, { cookie: transaction })
+  assert.equal((await call(path)).headers.get('location'), '/?signin=failed')
+  assert.equal((await call(path + 'x', { cookie: transaction })).headers.get('location'), '/?signin=failed')
+  const success = await callback()
+  assert.equal(success.headers.get('location'), '/')
+  assert.equal((await call('/history', { cookie: cookie(success) })).status, 200)
+  assert.equal((await callback()).headers.get('location'), '/?signin=failed')
+})
+
+test('logout revokes the cookie, history and open live sockets', async t => {
+  const { call, start, verify, live } = await fixture(t)
+  const session = cookie(await verify(cookie(await start())))
+  assert.equal((await call('/history')).status, 401)
+  assert.equal((await call('/history', { cookie: session })).status, 200)
+  assert.equal((await call('/history', { cookie: session, method: 'DELETE', from: 'https://elsewhere.test' })).status, 403)
+  const stream = live(session)
+  t.after(() => stream.terminate())
+  await once(stream, 'open')
+  await assert.rejects(once(live(session), 'open'), /403/)
+  await assert.rejects(once(live(session, 'https://elsewhere.test'), 'open'), /403/)
+  const closed = once(stream, 'close')
+  assert.equal((await call('/auth/logout', { method: 'POST', cookie: session })).status, 200)
+  await closed
+  assert.equal((await call('/history', { cookie: session })).status, 401)
+  await assert.rejects(once(live(session), 'open'), /403/)
+})

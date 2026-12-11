@@ -40,7 +40,7 @@ export class SpeechBuffer {
     if (this.#quiet < quietFrames && this.#frames.length < maxFrames) return
 
     const segment = this.#voiced >= 3
-      ? { atMs: this.#start, wav: encodeWav(this.#frames) }
+      ? { atMs: this.#start, durationMs: this.#frames.length * 100, wav: encodeWav(this.#frames) }
       : undefined
     this.clear()
     return segment

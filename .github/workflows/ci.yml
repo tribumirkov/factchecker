@@ -101,7 +101,7 @@ jobs:
           done
 
   deploy:
-    name: Deploy verified images
+    name: Deploy to production
     if: vars.FACTCHECKER_DEPLOY_ENABLED == 'true'
     needs: publish
     runs-on: ubuntu-24.04

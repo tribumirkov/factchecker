@@ -11,11 +11,12 @@ LABEL org.opencontainers.image.source="https://github.com/tribumirkov/factchecke
       org.opencontainers.image.revision="${REVISION}"
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 FACTCHECKER_REVISION=${REVISION}
 WORKDIR /app
+RUN mkdir /data && chown node:node /data
 RUN rm -r /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY client/index.html client/style.css client/pcm.js ./client/
+COPY client/index.html client/style.css client/pcm.js client/google-g.png ./client/
 COPY server ./server
 EXPOSE 4173
 USER node

@@ -6,7 +6,7 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
-export function liveSession(provider, send) {
+export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
@@ -48,6 +48,18 @@ export function liveSession(provider, send) {
     doneWhenSettled()
   }
 
+  function hasAllowance(kind, amount) {
+    if (!debit) return true
+    try {
+      if (debit(kind, amount)) return true
+      send({ type: 'notice', message: 'You reached today’s live checking limit. You can try again tomorrow.' })
+    } catch {
+      send({ type: 'notice', message: 'Couldn’t start a check right now. Please try again later.' })
+    }
+    stop()
+    return false
+  }
+
   function check({ claim, excerpt }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
@@ -57,6 +69,7 @@ export function liveSession(provider, send) {
 
     const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
     if (!key || seen.has(key)) return
+    if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     seen.add(key)
     const id = String(++claimNumber)
     send({ type: 'claim', id, excerpt, atMs })
@@ -142,6 +155,7 @@ export function liveSession(provider, send) {
         send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
         return
       }
+      if (!hasAllowance('audio', segment.durationMs)) return
 
       const transcript = provider.transcribe(segment.wav,
         AbortSignal.any([capture.signal, AbortSignal.timeout(transcriptionTimeout)]))
