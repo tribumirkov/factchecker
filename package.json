@@ -1,0 +1,29 @@
+{
+  "name": "factchecker",
+  "version": "1.0.0",
+  "description": "Mobile-first live claim checking",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "tsc -p client",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "check": "npm run lint && npm run build && npm test && npm run test:e2e",
+    "lint": "eslint .",
+    "test:e2e": "playwright test --config test/playwright.config.js"
+  },
+  "type": "module",
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

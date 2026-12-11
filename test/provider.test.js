@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { openAIProvider } from '../server/provider.js'
+
+test('keeps the provider key server-side and sends exact claim excerpts through the pipeline', async t => {
+  const excerpt = 'The House has 435 seats.'
+  const claim = 'The U.S. House has 435 full-voting seats.'
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, ...options })
+    if (url.endsWith('/audio/transcriptions')) {
+      return Response.json({ text: excerpt })
+    }
+    const body = JSON.parse(options.body)
+    if (body.tools) {
+      const text = 'supported\nFederal law sets 435 full-voting seats.'
+      return Response.json({
+        status: 'completed',
+        output: [
+          { type: 'web_search_call', status: 'completed' },
+          { type: 'message', content: [{ type: 'output_text', text, annotations: [{
+            type: 'url_citation', start_index: text.length, end_index: text.length,
+            title: 'U.S. House', url: 'https://www.house.gov/the-house-explained'
+          }] }] }
+        ]
+      })
+    }
+    return Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{
+        type: 'output_text',
+        text: JSON.stringify({ claims: [{ excerpt, claim }, { excerpt: 'Invented excerpt', claim }] })
+      }] }]
+    })
+  })
+
+  const provider = openAIProvider('synthetic-provider-credential')
+  const signal = new AbortController().signal
+  const text = await provider.transcribe(Buffer.from('synthetic wav'), signal)
+  const claims = await provider.select(text, 'Opening remarks.', signal)
+  assert.deepEqual(claims, [{ excerpt, claim }])
+  const result = await provider.verify(claim, signal)
+
+  const [transcription, selection, research] = calls
+  assert.equal(transcription.url, 'https://api.openai.com/v1/audio/transcriptions')
+  assert.equal(transcription.body.get('file').type, 'audio/wav')
+  assert.equal(transcription.body.get('model'), 'gpt-transcribe')
+  assert.equal(selection.url, 'https://api.openai.com/v1/responses')
+  const selectionBody = JSON.parse(selection.body)
+  assert.equal(selectionBody.store, false)
+  assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: 'Opening remarks.' })
+  const researchBody = JSON.parse(research.body)
+  assert.equal(researchBody.store, false)
+  assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
+  assert.equal(JSON.parse(researchBody.input).claim, claim)
+  assert.equal(research.body.includes('Opening remarks.'), false)
+  for (const call of calls) {
+    assert.equal(call.headers.Authorization, 'Bearer synthetic-provider-credential')
+    assert.equal(call.signal, signal)
+  }
+  assert.equal(result.status, 'supported')
+  assert.equal(result.sources[0].url, 'https://www.house.gov/the-house-explained')
+  assert.equal(JSON.stringify(result).includes('synthetic-provider-credential'), false)
+})

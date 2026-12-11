@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
+import { test } from 'node:test'
+import { frameBytes, sampleRate, SpeechBuffer } from '../server/audio.js'
+import { liveSession, sampleSession } from '../server/session.js'
+import { parseEvidence } from '../server/provider.js'
+
+const quiet = Buffer.alloc(frameBytes)
+const voice = Buffer.alloc(frameBytes)
+for (let index = 0; index < voice.length; index += 2) voice.writeInt16LE(1100, index)
+
+function sendSpeech(session) {
+  for (let index = 0; index < 4; index++) session.audio(voice)
+  for (let index = 0; index < 7; index++) session.audio(quiet)
+}
+
+test('captures a bounded WAV after speech and ignores silence', () => {
+  const buffer = new SpeechBuffer()
+  for (let index = 0; index < 12; index++) assert.equal(buffer.push(quiet), undefined)
+  for (let index = 0; index < 4; index++) assert.equal(buffer.push(voice), undefined)
+  for (let index = 0; index < 6; index++) assert.equal(buffer.push(quiet), undefined)
+  const segment = buffer.push(quiet)
+  assert.equal(segment.atMs, 1200)
+  assert.equal(segment.wav.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(segment.wav.readUInt32LE(24), sampleRate)
+  assert.equal(segment.wav.readUInt32LE(40), 14 * frameBytes)
+  for (let index = 0; index < 79; index++) assert.equal(buffer.push(voice), undefined)
+  assert.equal(buffer.push(voice).wav.length, 44 + 80 * frameBytes)
+})
+
+test('keeps speech order through transcription and finishes accepted checks after Stop', async (t) => {
+  const first = Promise.withResolvers()
+  const results = [Promise.withResolvers(), Promise.withResolvers()]
+  const initial = 'The first claim'
+  const followup = 'The second claim'
+  const events = []
+  let transcriptions = 0
+  const provider = {
+    transcribe: async () => [first.promise, followup][transcriptions++],
+    select: async (text, context) => {
+      assert.equal(context, text === followup ? initial : '')
+      return [{ excerpt: text, claim: text }]
+    },
+    verify: async claim => results[claim === initial ? 0 : 1].promise
+  }
+
+  const session = liveSession(provider, event => events.push(event))
+  t.after(() => session.close())
+  sendSpeech(session)
+  sendSpeech(session)
+  await setImmediate()
+  assert.equal(events.length, 0, 'a faster transcript waits its turn')
+  first.resolve(initial)
+  await setImmediate()
+  assert.deepEqual(events.map(event => event.excerpt), [initial, followup])
+
+  session.stop()
+  sendSpeech(session)
+  results[1].resolve({ status: 'supported', explanation: 'Second check finished first', sources: [] })
+  await setImmediate()
+  results[0].reject(new Error('Synthetic network failure'))
+  await setImmediate()
+
+  assert.equal(transcriptions, 2)
+  assert.deepEqual(events.map(({ type, id, status }) => [type, id, status]), [
+    ['claim', '1', undefined], ['claim', '2', undefined], ['stopped', undefined, undefined],
+    ['result', '2', 'supported'], ['result', '1', 'unavailable'], ['done', undefined, undefined]
+  ])
+})
+
+test('discards a pending transcript when capture stops', async (t) => {
+  let captureSignal
+  const events = []
+  const transcript = Promise.withResolvers()
+  const session = liveSession({
+    transcribe: async (_wav, signal) => {
+      captureSignal = signal
+      return transcript.promise
+    },
+    select: async () => assert.fail('A late transcript reached claim selection')
+  }, event => events.push(event))
+  t.after(() => session.close())
+  sendSpeech(session)
+  session.stop()
+  assert.equal(captureSignal.aborted, true)
+  transcript.resolve('A late result')
+  await setImmediate()
+  assert.deepEqual(events.map(event => event.type), ['stopped', 'done'])
+})
+
+test('stopping the sample finishes only cards already shown', async (t) => {
+  const firstClaim = Promise.withResolvers()
+  const done = Promise.withResolvers()
+  const events = []
+  const result = {
+    status: 'supported', explanation: 'Synthetic result', delayMs: 10,
+    source: { title: 'U.S. House', url: 'https://www.house.gov/the-house-explained' }
+  }
+  const sample = sampleSession([
+    { atMs: 0, text: 'First claim', result },
+    { atMs: 500, text: 'Second claim', result }
+  ], event => {
+    events.push(event.type)
+    if (event.type === 'claim') firstClaim.resolve()
+    if (event.type === 'done') done.resolve()
+  })
+  t.after(() => sample.close())
+  await firstClaim.promise
+  sample.stop()
+  await done.promise
+  assert.deepEqual(events, ['claim', 'stopped', 'result', 'done'])
+})
+
+function searchAnswer(text, annotations) {
+  return {
+    status: 'completed',
+    output: [
+      { type: 'web_search_call', status: 'completed' },
+      { type: 'message', content: [{ type: 'output_text', text, annotations }] }
+    ]
+  }
+}
+
+test('requires a safe, annotated source for a decisive verdict', () => {
+  const prefix = 'supported\n📊 The census counted 689,545 residents. '
+  const cite = '([census.gov](https://www.census.gov/))'
+  const annotation = {
+    type: 'url_citation',
+    start_index: Array.from(prefix).length,
+    end_index: Array.from(prefix + cite).length,
+    url: 'https://www.census.gov/',
+    title: 'Census Bureau'
+  }
+  const result = parseEvidence(searchAnswer(prefix + cite, [annotation]))
+  assert.equal(result.status, 'supported')
+  assert.equal(result.explanation, prefix.split('\n')[1])
+  assert.equal(result.sources[0].offset, result.explanation.length)
+
+  const unsafe = parseEvidence(searchAnswer(prefix + cite, [{ ...annotation, url: 'javascript:void(0)' }]))
+  assert.equal(unsafe.status, 'unclear')
+  assert.deepEqual(unsafe.sources, [])
+  assert.throws(() => parseEvidence({ ...searchAnswer(prefix + cite, []), output: [] }), /Web search/)
+})

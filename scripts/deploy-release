@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+revision=${1:?Pass a commit SHA}
+image=${2:?Pass the immutable image digest}
+proxy=${3:?Pass the immutable proxy image digest}
+[[ $revision =~ ^[0-9a-f]{40}$ && $image =~ ^ghcr\.io/tribumirkov/factchecker@sha256:[0-9a-f]{64}$ ]]
+[[ $proxy =~ ^ghcr\.io/tribumirkov/factchecker-proxy@sha256:[0-9a-f]{64}$ ]]
+[[ ${DEPLOY_HOST:?} =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]]
+[[ ${DEPLOY_USER:?} =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+[[ ${DEPLOY_PORT:-22} =~ ^[0-9]{1,5}$ ]]
+
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+printf '%s\n' "${DEPLOY_KEY:?}" >"$temp/key"
+printf '%s\n' "${DEPLOY_KNOWN_HOSTS:?}" >"$temp/known_hosts"
+tar -C deploy -cf "$temp/release.tar" compose.yaml Caddyfile rollout
+
+ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+  -o ConnectTimeout=15 -o "UserKnownHostsFile=$temp/known_hosts" \
+  -i "$temp/key" -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+  "bash -c 'set -euo pipefail; umask 077;
+    root=\"\$HOME/factchecker\";
+    mkdir -p \"\$root/releases/$revision\";
+    tar -xf - -C \"\$root/releases/$revision\";
+    bash \"\$root/releases/$revision/rollout\" \"\$root\" deploy $revision $image $proxy'" \
+  <"$temp/release.tar"

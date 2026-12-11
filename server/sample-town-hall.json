@@ -1,0 +1,47 @@
+{
+  "description": "Synthetic U.S. town hall replay. The results are prepared from public records.",
+  "turns": [
+    { "atMs": 0, "text": "Thanks for coming out tonight." },
+    {
+      "atMs": 700,
+      "text": "Washington, D.C. had over 700,000 residents in the 2020 census.",
+      "result": {
+        "status": "contradicted",
+        "explanation": "The 2020 census counted 689,545 residents in the District of Columbia.",
+        "source": { "title": "U.S. Census Bureau", "url": "https://www.census.gov/quickfacts/fact/table/washingtoncitydistrictofcolumbia/POP060220" },
+        "delayMs": 8500
+      }
+    },
+    {
+      "atMs": 2900,
+      "text": "The federal minimum wage has been $7.25 an hour since 2009.",
+      "result": {
+        "status": "supported",
+        "explanation": "The federal minimum for covered nonexempt workers has been $7.25 per hour since July 24, 2009.",
+        "source": { "title": "U.S. Department of Labor", "url": "https://www.dol.gov/agencies/whd/minimum-wage/faq" },
+        "delayMs": 2800
+      }
+    },
+    { "atMs": 4100, "text": "I think we can do better." },
+    {
+      "atMs": 5400,
+      "text": "The House has 435 seats.",
+      "result": {
+        "status": "supported",
+        "explanation": "Federal law sets the number of full-voting seats in the U.S. House at 435. The House also has delegates without full voting rights.",
+        "source": { "title": "U.S. House of Representatives", "url": "https://www.house.gov/the-house-explained" },
+        "delayMs": 3100
+      }
+    },
+    {
+      "atMs": 7900,
+      "text": "There are more people here now than there were in 2020.",
+      "result": {
+        "status": "unclear",
+        "explanation": "The claim leaves the place and comparison year unspecified. If “here” means D.C., the Census Bureau publishes both the 2020 count and later annual estimates.",
+        "source": { "title": "U.S. Census Bureau", "url": "https://www.census.gov/quickfacts/fact/table/washingtoncitydistrictofcolumbia/POP060220" },
+        "delayMs": 3200
+      }
+    }
+  ]
+}

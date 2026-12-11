@@ -1,0 +1,134 @@
+name: Factchecker
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify application and release image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      archive: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm exec -- playwright install --with-deps chromium webkit
+      - run: npm run check
+      - name: Check release scripts
+        run: shellcheck scripts/scan-image scripts/smoke-image scripts/deploy-release deploy/rollout
+      - name: Build the Linux release images
+        run: |
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg REVISION="$GITHUB_SHA" --tag factchecker:verified .
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg REVISION="$GITHUB_SHA" --tag factchecker-proxy:verified deploy/proxy
+          docker image save --output "$RUNNER_TEMP/application.tar" factchecker:verified
+          docker image save --output "$RUNNER_TEMP/proxy.tar" factchecker-proxy:verified
+      - name: Check HTTPS, access control and WebSockets
+        run: ./scripts/smoke-image factchecker:verified factchecker-proxy:verified "$GITHUB_SHA"
+      - name: Scan the exact application and proxy images
+        run: ./scripts/scan-image "$RUNNER_TEMP/application.tar" "$RUNNER_TEMP/proxy.tar"
+      - name: Retain the verified images
+        id: archive
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-images-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/application.tar
+            ${{ runner.temp }}/proxy.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish verified images
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      application: ${{ steps.push.outputs.application }}
+      proxy: ${{ steps.push.outputs.proxy }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.archive }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - id: push
+        name: Publish the images from verification
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for artifact in application proxy; do
+            repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+            local_image=factchecker:verified
+            if [[ $artifact == proxy ]]; then
+              repo="$repo-proxy"
+              local_image=factchecker-proxy:verified
+            fi
+            docker load --input "$RUNNER_TEMP/$artifact.tar"
+            test "$(docker image inspect "$local_image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+            tag="$repo:$GITHUB_SHA"
+            docker tag "$local_image" "$tag"
+            docker push "$tag"
+            digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s@%s\n' "$artifact" "$repo" "$digest" >>"$GITHUB_OUTPUT"
+          done
+
+  deploy:
+    name: Deploy verified images
+    if: vars.FACTCHECKER_DEPLOY_ENABLED == 'true'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: factchecker-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Activate the verified digests over SSH
+        env:
+          IMAGE: ${{ needs.publish.outputs.application }}
+          PROXY: ${{ needs.publish.outputs.proxy }}
+          DEPLOY_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_PORT: ${{ vars.SSH_PORT }}
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Protect the host from an older run finishing after a newer main commit.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          if [[ $head != "$GITHUB_SHA" ]]; then
+            printf '%s\n' 'Main moved. Skipping deployment of this revision.'
+            exit 0
+          fi
+          ./scripts/deploy-release "$GITHUB_SHA" "$IMAGE" "$PROXY"

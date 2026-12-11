@@ -1,0 +1,33 @@
+services:
+  app:
+    image: "${FACTCHECKER_IMAGE:?Set the application image}"
+    platform: linux/amd64
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  proxy:
+    image: "${FACTCHECKER_PROXY_IMAGE:?Set the proxy image}"
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      FACTCHECKER_DOMAIN: "${FACTCHECKER_DOMAIN:?Set the HTTPS hostname}"
+    ports:
+      - "${FACTCHECKER_HTTP_BIND:-80}:80"
+      - "${FACTCHECKER_HTTPS_BIND:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls-data:/data
+      - proxy-config:/config
+    security_opt: [no-new-privileges:true]
+volumes:
+  tls-data:
+  proxy-config:
