@@ -176,15 +176,20 @@ test('a failed transcription breaks a continuation without losing the rest of th
   assert.deepEqual(checks, ['There are 30 districts.'])
 })
 
-for (const ending of ['continuation', 'quiet', 'Stop', 'disconnect']) {
+for (const ending of ['continuation', 'hesitation', 'quiet', 'Stop', 'disconnect']) {
   test('a complete claim ending in a pause at the clip limit waits for ' + ending, async t => {
-    const parts = ['The party', 'won', '80%...', 'of votes in one district.']
-    const opening = 'The party won 80%...'
+    const tail = ending === 'hesitation' ? '80%, um...' : '80%...'
+    const parts = ['The party', 'won', tail, 'of votes in one district.']
+    const opening = 'The party won ' + tail
+    const continues = ending === 'continuation' || ending === 'hesitation'
     const checks = []
     const calls = []
     const session = liveSession({
       transcribe: async () => parts.shift(),
-      select: async text => { calls.push(text); return { ...selected(text), ready: false } },
+      select: async text => {
+        calls.push(text)
+        return { ...selected(text.replace(/, um\.\.\.$/u, '')), ready: false }
+      },
       verify: async claim => { checks.push(claim); return evidence }
     }, () => {})
     t.after(() => session.close())
@@ -193,7 +198,7 @@ for (const ending of ['continuation', 'quiet', 'Stop', 'disconnect']) {
     await setImmediate()
     assert.deepEqual(calls, [opening])
     assert.deepEqual(checks, [])
-    if (ending === 'continuation') speak(10, 0)
+    if (continues) speak(10, 0)
     if (ending === 'quiet') {
       speak(0, 17)
       await setImmediate()
@@ -205,10 +210,60 @@ for (const ending of ['continuation', 'quiet', 'Stop', 'disconnect']) {
     if (ending === 'disconnect') session.close()
     else session.stop()
     await setImmediate()
-    const expected = ending === 'continuation' ? opening + ' of votes in one district.' : opening
+    const expected = continues ? opening + ' of votes in one district.' : opening
     assert.deepEqual(checks, ending === 'disconnect' ? [] : [expected])
   })
 }
+
+test('a skipped clip breaks a pending continuation before another clip arrives', async t => {
+  const parts = ['The party', 'won', '80%...', 'of seats.']
+  const first = Promise.withResolvers()
+  const checks = []
+  const calls = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, previous) => {
+      calls.push({ current, previous })
+      if (calls.length === 1) return first.promise
+      return current.includes('80%') ? selected(current) : { claims: [], unfinished: '' }
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  speak(5, 7) // The transcription queue is full.
+  first.resolve(selected('The party won 80%...'))
+  await setImmediate()
+  speak(10, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(checks, [])
+  assert.equal(calls.at(-1).current, 'of seats.')
+  assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
+})
+
+test('a slow selection honors a full pause before a queued missing transcript', async t => {
+  const first = Promise.withResolvers()
+  const parts = ['The party', 'won 80%...', '']
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => first.promise,
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(80, 0)
+  speak(43, 25)
+  await setImmediate()
+  speak(5, 0)
+  session.stop()
+  first.resolve(selected('The party won 80%...'))
+  await setImmediate()
+  assert.deepEqual(checks, ['The party won 80%...'])
+})
 
 test('a late percentage and scope reach one check, even after the first transcription finishes', async t => {
   const opening = 'The local party won.'

@@ -121,6 +121,8 @@ export function liveSession(provider, send, debit) {
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
   async function selectTurn(turn, signal, draft) {
+    // A previous selection may have completed after this turn was already queued.
+    releasePausedClaim(turn[0].atMs)
     const texts = await Promise.all(turn.map(part => part.transcript))
     if (signal.aborted) return {}
     const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
@@ -150,9 +152,13 @@ export function liveSession(provider, send, debit) {
   // At a clip limit the selector may already have a complete claim even though
   // the speaker has paused. Reuse it after quiet or Stop. Resumed speech instead
   // takes the usual path through selectTurn with the exact carried suffix.
-  function releasePausedClaim() {
-    if (!unfinished?.claim || handling || pending.length || speech.active) return
-    if (!stopped && receivedFrames * frameMs - unfinished.endMs < pauseMs) return
+  function releasePausedClaim(nextAtMs) {
+    if (!unfinished?.claim) return
+    if (nextAtMs === undefined) {
+      if (handling || pending.length || speech.active) return
+      nextAtMs = stopped ? Infinity : receivedFrames * frameMs
+    }
+    if (nextAtMs - unfinished.endMs < pauseMs) return
     const { claim, text, atMs } = unfinished
     unfinished = undefined
     appendContext(text)
@@ -166,7 +172,9 @@ export function liveSession(provider, send, debit) {
     let paused
     if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
       const start = current.lastIndexOf(last.excerpt)
-      if (start >= 0 && /^[.\s…]*$/u.test(current.slice(start + last.excerpt.length))) {
+      // The exact excerpt may omit a hesitation after the last spoken word.
+      const after = current.slice(start + last.excerpt.length).replace(/[.…]+$/u, '')
+      if (start >= 0 && !/[.!?。！？]/u.test(after)) {
         split = start
         paused = last
       }
@@ -198,7 +206,14 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft, forcedEndMs } = turns.shift()
+        const { turn, draft, forcedEndMs, gapAtMs } = turns.shift()
+        if (gapAtMs !== undefined) {
+          releasePausedClaim(gapAtMs)
+          if (unfinished) appendContext(unfinished.text)
+          unfinished = undefined
+          appendContext('[missing audio]')
+          continue
+        }
         try {
           const result = await (draft ?? selectTurn(turn, capture.signal))
           if (!capture.signal.aborted) commit(result, forcedEndMs)
@@ -243,6 +258,9 @@ export function liveSession(provider, send, debit) {
     if (waiting >= maxTranscriptsWaiting) {
       send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
       flush()
+      // Process the break in speech order, including when a selection is in flight.
+      if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs })
+      void drain()
       return
     }
     if (!hasAllowance('audio', segment.durationMs)) return
