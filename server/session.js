@@ -1,5 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
-import { endsInPause } from './provider.js'
+import { endsInPause, excerptIndex } from './provider.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
@@ -8,12 +8,6 @@ const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
-
-function onlyHesitation(text) {
-  // An excerpt can omit filled pauses. Other words belong to a separate thought.
-  return text.split(/[\s,，、.…—-]+/u).every(word =>
-    !word || /^(?:[aeiouäöü]+h+m*|[aeiouäöü]+m+|h*m+|e+r+m*)$/iu.test(word))
-}
 
 export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
@@ -126,7 +120,7 @@ export function liveSession(provider, send, debit) {
 
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
-  async function selectTurn(turn, signal, draft) {
+  async function selectTurn(turn, signal, { draft, atLimit = false } = {}) {
     // A previous selection may have completed after this turn was already queued.
     releasePausedClaim(turn[0].atMs)
     const texts = await Promise.all(turn.map(part => part.transcript))
@@ -144,7 +138,7 @@ export function liveSession(provider, send, debit) {
     try {
       if (draft) draft.selecting = true
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]), { atLimit })
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
@@ -178,14 +172,15 @@ export function liveSession(provider, send, debit) {
     // boundary to a later substring than the one used for its timestamp.
     let cursor = 0
     const located = (selection?.claims ?? []).map(claim => {
-      const start = current.indexOf(claim.excerpt, cursor)
+      const start = excerptIndex(current, claim.excerpt, cursor)
       if (start >= 0) cursor = start + claim.excerpt.length
-      return { claim, start: start >= 0 ? start : current.indexOf(claim.excerpt) }
+      return { claim, start: start >= 0 ? start : excerptIndex(current, claim.excerpt) }
     })
     const last = located.at(-1)
     let paused
     if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
-      if (last.start >= 0 && onlyHesitation(current.slice(last.start + last.claim.excerpt.length))) {
+      const trailing = current.slice(last.start + last.claim.excerpt.length)
+      if (last.start >= 0 && (selection.paused || /^[.\s…]*$/u.test(trailing))) {
         split = last.start
         paused = last.claim
       }
@@ -226,7 +221,7 @@ export function liveSession(provider, send, debit) {
           continue
         }
         try {
-          const result = await (draft ?? selectTurn(turn, capture.signal))
+          const result = await (draft ?? selectTurn(turn, capture.signal, { atLimit: forcedEndMs !== undefined }))
           if (!capture.signal.aborted) commit(result, forcedEndMs)
         } catch {
           if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
@@ -255,7 +250,7 @@ export function liveSession(provider, send, debit) {
     const draft = { controller: new AbortController(), selecting: false }
     preview = draft
     const signal = AbortSignal.any([draft.controller.signal, capture.signal])
-    draft.result = selectTurn(pending, signal, draft).then(result => {
+    draft.result = selectTurn(pending, signal, { draft }).then(result => {
       if (preview === draft) {
         draft.selecting = false
         const quiet = receivedFrames * frameMs - pending.at(-1).endMs

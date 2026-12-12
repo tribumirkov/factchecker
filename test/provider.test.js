@@ -128,6 +128,22 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
 })
 
+test('at the clip limit the selector can identify omitted hesitation in any script', async t => {
+  const current = '产量增长了80%，嗯…'
+  const claim = { excerpt: '产量增长了80%', claim: '产量增长了80%。' }
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    assert.ok(request.text.format.schema.required.includes('paused'))
+    assert.equal(JSON.parse(request.input).current, current)
+    const text = JSON.stringify({ ready: true, claims: [claim], unfinished: '', paused: true })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
+  assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '', paused: true })
+})
+
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
   const current = 'The school is open. Costs fell by'
   const complete = { excerpt: 'The school is open.', claim: 'The school is open.' }
