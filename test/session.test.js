@@ -625,6 +625,37 @@ test('four shared claims can cross another forced cut and leave three slots for 
   assert.deepEqual(checks, ['Sales rose.', 'Profits fell.', 'Prices rose.', 'Wages fell.', ...facts])
 })
 
+test('an unfinished qualifier retains its held slot but never releases the weaker assertion', async t => {
+  const first = 'Acme sales rose...'
+  const fresh = ['A rose.', 'B grew.', 'C fell.']
+  const parts = ['Acme sales', 'rose...', 'by', '5%. ' + fresh.join(' ')]
+  const checks = []
+  const slots = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, _previous, _signal, held) => {
+      slots.push(held?.excerpts)
+      if (current === first) return selected(first)
+      if (current.endsWith('by')) return { claims: [], unfinished: current }
+      const claims = [first + ' by 5%.', ...fresh].slice(0, 3 + (held?.excerpts.length ?? 0))
+      return { claims: claims.map(excerpt => ({ excerpt, claim: excerpt })), unfinished: '' }
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(160, 0)
+  await setImmediate()
+  speak(6, 40)
+  await setImmediate()
+  assert.deepEqual(checks, [])
+  speak(6, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(slots, [undefined, [first], [first]])
+  assert.deepEqual(checks, [first + ' by 5%.', ...fresh])
+})
+
 test('the socket can deliver the final queued search when capture ends at the hour limit', () => {
   assert.ok(socketLifetime > 3600000 + 12000 + 3 * 8000 + 35000 + 35000)
 })
@@ -652,10 +683,14 @@ for (const ending of ['Stop', 'close', 'limit']) {
     }, event => events.push(event), kind => {
       if (kind !== 'research') return true
       return ++charges < 6 || ending !== 'limit'
-    }, Date.parse('2026-02-28T23:59:50Z'))
+    })
     t.after(() => session.close())
+    assert.equal(session.startedAt, undefined)
+    const firstFrame = Date.parse('2026-02-28T23:59:50Z')
+    t.mock.method(Date, 'now', () => firstFrame)
     const speak = microphone(t, session)
     speak(160, 0)
+    assert.equal(session.startedAt, firstFrame)
     await setImmediate()
     speak(5, 0)
     session.stop()
@@ -682,25 +717,28 @@ for (const ending of ['Stop', 'close', 'limit']) {
   })
 }
 
-test('whitespace shared by adjacent quotes cannot join their claims across a gap', async t => {
-  const parts = ['Thank you.', 'Bananas are berries. Sales grew 5%...']
-  const cards = []
-  const session = liveSession({
-    transcribe: async () => parts.shift(),
-    select: async () => ({
-      claims: ['Bananas are berries. ', ' Sales grew 5%...'].map(excerpt => ({ excerpt, claim: excerpt })), unfinished: ''
-    }),
-    verify: async () => evidence
-  }, event => { if (event.type === 'claim') cards.push(event.excerpt) })
-  t.after(() => session.close())
-  const speak = microphone(t, session)
-  speak(160, 0)
-  await setImmediate()
-  speak(2, 7)
-  session.stop()
-  await setImmediate()
-  assert.deepEqual(cards, ['Bananas are berries. '])
-})
+for (const separator of [' ', '...', '…', '。']) {
+  test('a shared separator cannot join claims across a gap ' + JSON.stringify(separator), async t => {
+    const first = 'Bananas are berries' + separator
+    const parts = ['Thank you.', first + 'Sales grew 5%...']
+    const cards = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async () => ({
+        claims: [first, separator + 'Sales grew 5%...'].map(excerpt => ({ excerpt, claim: excerpt })), unfinished: ''
+      }),
+      verify: async () => evidence
+    }, event => { if (event.type === 'claim') cards.push(event.excerpt) })
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    speak(160, 0)
+    await setImmediate()
+    speak(2, 7)
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(cards, [first])
+  })
+}
 
 test('a short lost word breaks unfinished speech even after several seconds', async t => {
   const parts = ['Sales rose in', 'Virginia.']

@@ -96,7 +96,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
 
     sockets.handleUpgrade(request, socket, head, connection => {
       const started = Date.now()
-      const listening = listeningId(started)
+      let listening
       const claims = new Map()
       const debit = member && ((kind, amount) => accounts.store.take(member.owner, kind, amount, Date.now()))
       if (member) {
@@ -110,7 +110,8 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           const claim = claims.get(event.id)
           claims.delete(event.id)
           try {
-            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt, event, listening, Number(claim.id))
+            listening ??= listeningId(session.startedAt)
+            accounts.store.save(member.owner, session.startedAt + claim.atMs, claim.excerpt, event, listening, Number(claim.id))
           } catch {
             connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
           }
@@ -118,7 +119,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
         connection.send(JSON.stringify(event))
         if (event.type === 'done') connection.close()
       }
-      const session = liveSession(provider, send, debit, started)
+      const session = liveSession(provider, send, debit)
       const expiry = member && setTimeout(() => connection.terminate(),
         Math.min(member.expires, started + socketLifetime) - Date.now())
       connection.on('error', () => connection.terminate())

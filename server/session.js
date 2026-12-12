@@ -25,17 +25,18 @@ function locateClaims(text, selection, atLimit) {
   }).sort((a, b) => a.start - b.start)
   let split = text.length
   if (atLimit && !selection.unfinished) {
+    const overlaps = (end, next) => end > next && /[^\p{P}\s]/u.test(text.slice(next, end))
     // First group overlapping quotes. Then carry their uncommitted sentence
     // so a short excerpt cannot split off a qualification, range or prefix.
     for (let i = spans.length - 1; i >= 0; i--) {
       const { claim, start, end } = spans[i]
-      const final = end > spans.at(-1).start
-      if (end > split || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
+      const final = overlaps(end, spans.at(-1).start)
+      if (overlaps(end, split) || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
         split = start
       }
     }
     if (split < text.length) {
-      const previousEnd = Math.max(0, ...spans.filter(span => span.end <= split).map(span => span.end))
+      const previousEnd = Math.max(0, ...spans.filter(span => span.start < split).map(span => Math.min(span.end, split)))
       // Keep the uncommitted context since the last question. A period can
       // be part of a name, geographic qualifier (U.S.) or decimal number.
       const gap = text.slice(previousEnd, split)
@@ -46,7 +47,7 @@ function locateClaims(text, selection, atLimit) {
   return { spans, split }
 }
 
-export function liveSession(provider, send, debit, started = Date.now()) {
+export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
@@ -65,6 +66,7 @@ export function liveSession(provider, send, debit, started = Date.now()) {
   let preview
   let receivedFrames = 0
   let audioStartedAt
+  let started
 
   const captureExpiry = setTimeout(() => {
     send({ type: 'notice', message: 'This listening session reached its time limit.' })
@@ -198,11 +200,11 @@ export function liveSession(provider, send, debit, started = Date.now()) {
       if (draft) draft.selecting = true
       // Reconsider held assertions without using up the next turn's slots.
       let held
-      if (unfinished?.checks?.length) {
+      if (unfinished?.slots.length) {
         const prefix = parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ')
         held = {
           length: prefix.length,
-          excerpts: unfinished.checks.map(({ offset, claim }) => prefix.slice(offset, offset + claim.excerpt.trim().length))
+          excerpts: unfinished.slots.map(({ start, end }) => prefix.slice(start, end))
         }
       }
       const selection = await provider.select(current, previous,
@@ -238,6 +240,7 @@ export function liveSession(provider, send, debit, started = Date.now()) {
 
   function commit({ current, parts, selection, failed }, forcedEndMs) {
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
+    const slots = unfinished?.slots ?? []
     unfinished = undefined
     if (!selection) {
       appendContext(current.trimEnd())
@@ -259,8 +262,14 @@ export function liveSession(provider, send, debit, started = Date.now()) {
       const { i, offset } = position(split)
       const tail = parts.slice(i)
       tail[0] = { ...tail[0], text: tail[0].text.slice(offset) }
-      unfinished = { text: current.slice(split), parts: tail }
-      if (!selection.unfinished) {
+      unfinished = { text: current.slice(split), parts: tail, slots: [] }
+      if (selection.unfinished) {
+        // A new qualifier can reopen an assertion. Keep its selection slot
+        // while dropping the now-incomplete version from eligible checks.
+        unfinished.slots = slots.filter(slot => slot.end > split).map(slot => ({
+          start: Math.max(0, slot.start - split), end: slot.end - split
+        }))
+      } else {
         unfinished.checks = []
         unfinished.endMs = forcedEndMs
         // Even a ready assertion can end mid-word at the size limit.
@@ -268,11 +277,13 @@ export function liveSession(provider, send, debit, started = Date.now()) {
         unfinished.waitMs = selection.ready && !endsInPause(current) ? quietMs : pauseMs
       }
     }
-    for (const { claim, start } of spans) {
+    for (const { claim, start, end } of spans) {
       if (capture.signal.aborted) break
       const atMs = parts[position(start).i].atMs
-      if (start >= split) unfinished.checks.push({ claim, atMs, offset: start - split })
-      else check(claim, atMs)
+      if (start >= split) {
+        unfinished.checks.push({ claim, atMs })
+        unfinished.slots.push({ start: start - split, end: end - split })
+      } else check(claim, atMs)
     }
   }
 
@@ -368,8 +379,10 @@ export function liveSession(provider, send, debit, started = Date.now()) {
   }
 
   return {
+    get startedAt() { return started },
     audio(frame) {
       if (stopped || frame.length !== frameBytes) return
+      started ??= Date.now()
       const now = performance.now()
       audioStartedAt ??= now
       const elapsed = ++receivedFrames * frameMs
