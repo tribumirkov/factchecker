@@ -92,6 +92,7 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const fragment = 'I heard it can sometimes …'
   const pauses = [
     'The tax rate rose by 5%...', 'The law passed in 2024 …', 'Production fell. . .', 'Production fell….',
+    '売上が5%増えた……。', 'Production fell…”)',
     'One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…',
     '2 = 1 + 1/2 + 1/4 + …', 'In hexadecimal, 1 = 0.FFFF…',
     'One equals zero point nine nine nine...'
@@ -144,6 +145,28 @@ test('at the clip limit the selector can identify omitted hesitation in any scri
   })
   const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
   assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '' })
+})
+
+test('hesitation after an ellipsis keeps the pause open only until substantive speech resumes', async t => {
+  const prefix = 'Sales grew 5%'
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    assert.ok(request.text.format.schema.properties.claims.items.required.includes('paused'))
+    const { current } = JSON.parse(request.input)
+    const excerpt = current.endsWith('um.') ? prefix : current
+    const claims = [{ excerpt, claim: excerpt, occurrence: 1, paused: true }]
+    const text = JSON.stringify({ claims, ready: true, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const provider = openAIProvider('test')
+  for (const atLimit of [false, true]) {
+    const paused = await provider.select(prefix + '... um.', '', undefined, { atLimit })
+    const qualified = await provider.select(prefix + '... in 2021.', '', undefined, { atLimit })
+    assert.equal(paused.ready, false)
+    assert.equal(qualified.ready, true)
+  }
 })
 
 test('a rejected final excerpt leaves the surviving claim’s pause intact', async t => {

@@ -176,7 +176,7 @@ test('a failed transcription breaks a continuation without losing the rest of th
   assert.deepEqual(checks, ['There are 30 districts.'])
 })
 
-const hesitations = ['... um...', ', um...', ', ah...', ', euh…', '，嗯…']
+const hesitations = ['... um...', ', um...', ', ah...', ', euh…', '，嗯…', '... um.', '……。', '…”)']
 for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconnect']) {
   test('a complete claim ending in a pause at the clip limit waits for ' + ending, async t => {
     const tail = '80%' + (hesitations.includes(ending) ? ending : '...')
@@ -212,7 +212,8 @@ for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconne
     if (ending === 'disconnect') session.close()
     else session.stop()
     await setImmediate()
-    const expected = continues ? opening + ' of votes in one district.' : opening
+    const joined = ending === '... um.' ? opening.slice(0, -1) : opening
+    const expected = continues ? joined + ' of votes in one district.' : opening
     assert.deepEqual(checks, ending === 'disconnect' ? [] : [expected])
   })
 }
@@ -273,6 +274,7 @@ for (const [opening, excerpts, carry] of [
   ['2 / 3 voted...', ['3 voted']],
   ['5–10% recovered...', ['10% recovered']],
   ['5%-10% recovered...', ['10% recovered']],
+  ['In the U.S. HIV rates fell 5%...', ['HIV rates fell 5%']],
   ['هل رويترز أعلنت أمس عن 30 حالة؟ ورويترز أعلنت أمس عن 30 حالة، آه…',
     ['رويترز أعلنت أمس عن 30 حالة'], 'ورويترز أعلنت أمس عن 30 حالة، آه…']
 ]) {
@@ -497,6 +499,21 @@ test('a skipped clip breaks a pending continuation before another clip arrives',
   assert.deepEqual(checks, [])
   assert.equal(calls.at(-1).current, 'of seats.')
   assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
+})
+
+test('a short lost qualification prevents checking an unready assertion ending in a period', async t => {
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => 'The party won.',
+    select: async text => ({ ...selected(text), ready: false }),
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  microphone(t, session)(81, 7)
+  await setImmediate()
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(checks, [])
 })
 
 for (const ending of ['Stop', 'continuation']) {

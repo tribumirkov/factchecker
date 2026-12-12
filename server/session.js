@@ -9,8 +9,6 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
-const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
-
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
   const spans = selection.claims.map(claim => {
@@ -18,7 +16,7 @@ function locateClaims(text, selection, atLimit) {
     return { claim, start, end: start + claim.excerpt.length }
   }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
   let split = text.length
-  if (atLimit && !selection.unfinished && endsInPause(text)) {
+  if (atLimit && !selection.unfinished && (selection.ready === false || endsInPause(text))) {
     // First group overlapping quotes. Then carry their uncommitted sentence
     // so a short excerpt cannot split off a qualification, range or prefix.
     for (let i = spans.length - 1; i >= 0; i--) {
@@ -30,12 +28,11 @@ function locateClaims(text, selection, atLimit) {
     }
     if (split < text.length) {
       const previousEnd = Math.max(0, ...spans.filter(span => span.end <= split).map(span => span.end))
-      const sentence = sentences.segment(text).containing(split)
-      const boundary = Math.max(previousEnd, sentence.index)
-      const gap = text.slice(boundary, split)
-      split -= boundary === previousEnd && previousEnd > 0
-        ? gap.replace(/^\s*—?\s*/u, '').length
-        : gap.trimStart().length
+      // Keep the uncommitted context since the last question. A period can
+      // be part of a name, geographic qualifier (U.S.) or decimal number.
+      const gap = text.slice(previousEnd, split)
+      const context = gap.split(/[?؟？!！。]/u).at(-1)
+      split -= context.replace(/^\s*(?:—|…|\.\.\.)?\s*/u, '').length
     }
   }
   return { spans, split }
