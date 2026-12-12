@@ -5,6 +5,7 @@ export const frameBytes = frameSamples * 2
 
 const maxFrames = 80
 const quietFrames = 7
+export const quietMs = quietFrames * frameMs
 const prefixFrames = 3
 
 export class SpeechBuffer {

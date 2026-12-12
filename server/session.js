@@ -1,10 +1,8 @@
-import { SpeechBuffer, frameBytes, frameMs } from './audio.js'
+import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
 const pauseMs = 2500
-const continuationMs = 6000
-const contextMs = 18000
 const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
@@ -24,9 +22,8 @@ export function liveSession(provider, send, debit) {
   let inFlight = 0
   let claimNumber = 0
   let previous = ''
-  let previousEnd = 0
   let unfinished
-  let contextExpiry
+  let preview
   let receivedFrames = 0
   let audioStartedAt
 
@@ -36,7 +33,7 @@ export function liveSession(provider, send, debit) {
   }, 60 * 60 * 1000)
 
   function clearContext() {
-    clearTimeout(contextExpiry)
+    preview = undefined
     previous = ''
     unfinished = undefined
   }
@@ -120,28 +117,38 @@ export function liveSession(provider, send, debit) {
       })
   }
 
-  async function selectTurn(turn) {
+  // A provisional selection can be superseded by more speech. Only drain commits
+  // a selection to this session's transcript and starts evidence searches.
+  async function selectTurn(turn, signal, draft) {
     const texts = await Promise.all(turn.map(part => part.transcript))
-    if (capture.signal.aborted) return
-    if (texts.some(text => !text)) {
-      // A missing span could change the meaning of either side of the gap.
-      clearContext()
-      return
-    }
-
-    const gap = turn[0].atMs - previousEnd
-    const parts = texts.map((text, index) => ({ text, atMs: turn[index].atMs }))
-    if (unfinished && gap <= continuationMs) parts.unshift(unfinished)
+    if (signal.aborted) return {}
+    const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
+    if (unfinished) parts.unshift({ ...unfinished })
     // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
     // so the selector can hear a continuation. Preserve initials like U.S. and questions.
     for (const part of parts.slice(0, -1)) {
       part.text = part.text.replace(/([\p{L}\p{N}]{2,})[.。]$/u, '$1')
     }
     const current = parts.map(part => part.text).join(' ')
-    const context = gap < contextMs ? previous : ''
-    const selection = await provider.select(current, context,
-      AbortSignal.any([capture.signal, AbortSignal.timeout(8000)]))
-    if (capture.signal.aborted) return
+    // A missing span could change the meaning of either side of the gap.
+    if (texts.some(text => !text)) return { current }
+    try {
+      if (draft) draft.selecting = true
+      const selection = await provider.select(current, previous,
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+      return { current, parts, selection }
+    } catch {
+      return { current, failed: true }
+    }
+  }
+
+  function commit({ current, parts, selection, failed }) {
+    if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
+    const split = current.length - (selection?.unfinished.length ?? 0)
+    const complete = current.slice(0, split).trimEnd()
+    if (complete) previous = previous ? previous + '\n' + complete : complete
+    unfinished = undefined
+    if (!selection) return
 
     // A turn may contain several separate claims. Date each at its first spoken part.
     function heardAt(index) {
@@ -149,15 +156,10 @@ export function liveSession(provider, send, debit) {
         if (index < part.text.length) return part.atMs
         index -= part.text.length + 1
       }
-      return turn[0].atMs
+      return parts[0].atMs
     }
 
-    const split = current.length - selection.unfinished.length
-    clearContext()
-    previous = current.slice(0, split).trimEnd()
-    previousEnd = turn.at(-1).endMs
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    contextExpiry = setTimeout(clearContext, contextMs)
     for (const claim of selection.claims) {
       if (capture.signal.aborted) break
       check(claim, heardAt(current.indexOf(claim.excerpt)))
@@ -169,12 +171,12 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const turn = turns.shift()
+        const { turn, draft } = turns.shift()
         try {
-          await selectTurn(turn)
+          const result = await (draft ?? selectTurn(turn, capture.signal))
+          if (!capture.signal.aborted) commit(result)
         } catch {
           if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
-          clearContext()
         }
         waiting -= turn.length
       }
@@ -187,9 +189,26 @@ export function liveSession(provider, send, debit) {
 
   function flush() {
     if (!pending.length) return
-    turns.push(pending)
+    turns.push({ turn: pending, draft: preview?.result })
     pending = []
+    preview = undefined
     void drain()
+  }
+
+  function previewTurn() {
+    // Earlier turns must finish first so this call has all of their context.
+    if (handling || preview) return
+    const draft = { controller: new AbortController(), selecting: false }
+    preview = draft
+    const signal = AbortSignal.any([draft.controller.signal, capture.signal])
+    draft.result = selectTurn(pending, signal, draft).then(result => {
+      if (preview === draft) {
+        draft.selecting = false
+        const quiet = receivedFrames * frameMs - pending.at(-1).endMs
+        if (result.selection?.ready || quiet >= pauseMs) flush()
+      }
+      return result
+    })
   }
 
   function transcribe(segment) {
@@ -235,8 +254,15 @@ export function liveSession(provider, send, debit) {
       }
       const segment = speech.push(frame)
       if (segment) transcribe(segment)
-      // Use audio time, independent of how fast the transcription service responds.
-      if (pending.length && !speech.active && elapsed - pending.at(-1).endMs >= pauseMs) flush()
+      if (speech.active && preview) {
+        preview.controller.abort()
+        preview = undefined
+      }
+      if (!pending.length || speech.active) return
+      const quiet = elapsed - pending.at(-1).endMs
+      // A slow decision can still be superseded if the speaker resumes.
+      if (quiet >= pauseMs && !preview?.selecting) flush()
+      else if (quiet >= quietMs) previewTurn()
     },
     stop,
     close() {

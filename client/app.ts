@@ -80,7 +80,8 @@ function render() {
   if (mode === 'live') note = 'Microphone on · Keep this screen open.'
   else if (login) note = 'New here? Signing in creates your account.'
   else if (mode === 'idle' && liveAvailable) {
-    note = 'Audio goes to OpenAI for transcription.' + (signedIn ? ' Checked excerpts and results are saved in History.' : '')
+    note = 'OpenAI processes the audio and transcript of this talk.' +
+      (signedIn ? ' Checked excerpts and results are saved in History.' : '')
   } else if (mode === 'idle') {
     note = originSupportsMic ? 'Live listening is unavailable. Try the sample below.' : 'Open the secure site to use the microphone.'
   } else if (mode === 'review' && finished && signedIn && !fromSample) {
