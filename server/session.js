@@ -8,12 +8,19 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
+function claimKey(claim) {
+  // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
+  return claim.normalize('NFKC').toLowerCase().replaceAll('−', '-')
+    .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,:/]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
+}
+
 export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
   const turns = []
-  // Only cards from this session can be the basis of a later qualification.
+  // Deduplicate searches across the talk. Only cards since the last gap can be qualified.
+  const seen = new Set()
   const issued = new Map()
   let pending = []
   let waiting = 0
@@ -37,6 +44,7 @@ export function liveSession(provider, send, debit) {
     preview = undefined
     previous = ''
     unfinished = undefined
+    seen.clear()
     issued.clear()
   }
 
@@ -84,14 +92,14 @@ export function liveSession(provider, send, debit) {
       return
     }
 
-    // Keep units and signs so a correction from 5 to 5% or −5 is a different check.
-    const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}%+−-]+/gu, ' ').trim()
-    if (!key || issued.has(key)) return
+    const key = claimKey(claim)
+    if (!key || seen.has(key)) return
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     const id = String(++claimNumber)
     const card = { type: 'claim', id, excerpt, atMs }
     if (followUpTo) card.followUp = claim
     send(card)
+    issued.set(key, { id, claim })
     if (inFlight >= maxResearchInFlight) {
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -100,7 +108,7 @@ export function liveSession(provider, send, debit) {
       return
     }
 
-    issued.set(key, { id, claim })
+    seen.add(key)
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
     provider.verify(claim, AbortSignal.any([research.signal, deadline]))
@@ -108,7 +116,7 @@ export function liveSession(provider, send, debit) {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
       })
       .catch(() => {
-        issued.delete(key)
+        seen.delete(key)
         if (research.signal.aborted) return
         send({
           type: 'result', id, status: 'unavailable', sources: [],
@@ -135,18 +143,20 @@ export function liveSession(provider, send, debit) {
     }
     const current = parts.map(part => part.text).join(' ')
     // A missing span could change the meaning of either side of the gap.
-    if (texts.some(text => !text)) return { current }
+    if (texts.some(text => !text)) return { current, gap: true }
     try {
       if (draft) draft.selecting = true
+      const cards = Array.from(issued, ([key, card]) => seen.has(key) ? card : { ...card, retryable: true })
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]), [...issued.values()])
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
     }
   }
 
-  function commit({ current, parts, selection, failed }) {
+  function commit({ current, parts, selection, failed, gap }) {
+    if (gap) issued.clear()
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     const split = current.length - (selection?.unfinished.length ?? 0)
     const complete = current.slice(0, split).trimEnd()
@@ -175,7 +185,11 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft } = turns.shift()
+        const { turn, draft, gap } = turns.shift()
+        if (gap) {
+          commit({ current: '[missing audio]', gap: true })
+          continue
+        }
         try {
           const result = await (draft ?? selectTurn(turn, capture.signal))
           if (!capture.signal.aborted) commit(result)
@@ -219,6 +233,8 @@ export function liveSession(provider, send, debit) {
     if (waiting >= maxTranscriptsWaiting) {
       send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
       flush()
+      // Apply the break after queued speech, before the next accepted segment.
+      if (!turns.at(-1)?.gap) turns.push({ gap: true })
       return
     }
     if (!hasAllowance('audio', segment.durationMs)) return

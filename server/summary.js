@@ -12,7 +12,8 @@ export function createSummaryHandler(provider, accounts) {
     if (request.method !== 'POST') return fail(405)
     if (origin !== `https://${host}` && origin !== `http://${host}`) return fail(403)
     if (accounts ? origin !== accounts.origin : !isLoopback(host)) return fail(403)
-    const input = await body(request, accounts ? 1024 : 1024 * 1024)
+    // Local history can contain 300 checks with multi-byte text. Hosted clients send IDs only.
+    const input = await body(request, accounts ? 1024 : 2 * 1024 * 1024)
     const member = accounts?.account(request)
     if (accounts && !member) return fail(401)
     if (!provider?.summarize) return fail(503)
@@ -41,7 +42,7 @@ export function createSummaryHandler(provider, accounts) {
       const findings = Array.from({ length: count }, (_, i) => {
         const check = checks[Math.round(i * (checks.length - 1) / Math.max(1, count - 1))]
         const assertion = member ? check.followUp ?? check.excerpt : check.excerpt
-        return { status: check.status, excerpt: assertion.slice(0, 250), explanation: check.explanation.slice(0, 500) }
+        return { status: check.status, excerpt: assertion.slice(0, 700), explanation: check.explanation.slice(0, 500) }
       })
       const job = provider.summarize(findings, AbortSignal.timeout(12000)).then(summary => {
         // Attach to this version of the session. A later check invalidates the cache automatically.

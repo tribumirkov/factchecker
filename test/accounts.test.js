@@ -221,13 +221,15 @@ test('summaries use owned checks, cache only the latest version and cannot resto
     assert.deepEqual(await response.json(), { summary: 'A short recap.' })
   }
   assert.deepEqual(inputs, [[{ status: 'supported', explanation: result.explanation, excerpt: 'A saved claim.' }]])
-  store.save(owner, now, 'A later check.', result, listening, 2)
+  const followUp = 'The fee rose ' + 'in each district '.repeat(16) + 'only in 2024.'
+  store.save(owner, now, 'Only in 2024.', { ...result, followUp }, listening, 2)
   assert.equal((await summary(input)).status, 409)
   const fresh = summary({ listening, id: store.history(owner).items.at(-1).id })
   await inFlight.promise
   store.clear(owner)
   finish.resolve('A new recap.')
   assert.equal((await fresh).status, 404)
+  assert.equal(inputs[1][1].excerpt, followUp)
   assert.deepEqual(store.history(owner).items, [])
 })
 

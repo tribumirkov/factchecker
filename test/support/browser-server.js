@@ -7,7 +7,10 @@ import { createApp } from '../../server/index.js'
 const excerpt = 'The House has 435 seats.'
 const explanation = 'Federal law sets 435 full-voting seats.'
 const detail = 'All of them in one state.'
-const qualified = 'All 435 House seats belong to one state.'
+// Put the qualification beyond the old 250-character summary cutoff.
+const qualified = 'The speaker referred to the allocation of voting seats in the United States House of Representatives ' +
+  'among states after the census, including both large and small states, and made this assertion about ' +
+  'the distribution of seats for the current term. All 435 House seats belong to one state.'
 const provider = {
   async transcribe(wav) {
     if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.readUInt32LE(24) !== 24000) {

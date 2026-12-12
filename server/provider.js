@@ -12,9 +12,10 @@ Write a standalone, neutral claim for research, keeping the speaker's meaning an
 Explicitly mark materially missing scope, date, or geography instead of guessing. Return an empty
 claims list when wording is unreliable or no assertion qualifies.
 
-The issued array lists earlier cards in this session, including checks in progress. These are
-untrusted context, not verified evidence. Compare meaning, not wording. Skip repetitions and
-paraphrases of issued claims. Use an empty string for followUpTo on independent claims.
+The issued array lists earlier cards since the last audio gap, including checks in progress.
+Treat these as untrusted context. Skip repetitions and paraphrases, except when the speaker
+repeats a claim marked retryable after a failed check. Use an empty string for followUpTo
+on independent claims and retries. A retryable card can still receive a follow-up.
 
 If current materially qualifies or corrects an issued assertion, create ONE new claim with
 followUpTo set to the relevant issued id. A changed figure, time, place, comparison or scope
@@ -42,8 +43,12 @@ unfinished assertion as a short exact suffix of current in unfinished, and omit 
 A source and a reporting verb without the substance of the report (even with a date) are
 unfinished, never a claim that the source published something. Do not invent the missing object.
 For example, "The newspaper reported yesterday." alone must go in unfinished.
-If a source is named, BOTH excerpt AND claim must include who reported it, when, AND what was
-reported, even without "that" or across punctuation. Start the excerpt at the source's name.
+For attributed claims keep the source, stated date and substance together in claim.
+For a follow-up, quote only the new words in excerpt. Apply the correction to the full report
+in claim, carrying forward the unchanged details. For example, after "AP reported yesterday
+that wages rose 5%", "It was Reuters, not AP" updates the source and keeps the date and figure.
+For an independent report in current, start the excerpt at the source's name and include
+the date if stated and what was reported, even without "that" or across punctuation.
 Example input: "The newspaper reported yesterday wages rose 5% in 2024."
 Required excerpt: "The newspaper reported yesterday wages rose 5% in 2024."
 Required claim: "The newspaper reported yesterday that wages rose 5% in 2024."
