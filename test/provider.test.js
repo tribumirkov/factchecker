@@ -89,26 +89,21 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const provider = openAIProvider('test')
   const complete = 'I heard lakes can sometimes look pink in Australia'
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
-  const fragment = 'I heard it can sometimes'
-  const expressions = [
+  const fragment = 'I heard it can sometimes …'
+  const pauses = [
+    'The tax rate rose by 5%...', 'The law passed in 2024 …',
     'One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…',
-    '2 = 1 + 1/2 + 1/4 + …', 'The sequence starts 1, 2, 3...'
+    '2 = 1 + 1/2 + 1/4 + …', 'In hexadecimal, 1 = 0.FFFF…',
+    'One equals zero point nine nine nine...'
   ]
-  const percentage = 'The tax rate rose by 5%'
-  const date = 'The law passed in 2024'
   const cases = [
-    { current: complete, ending: '', claims: [fact], unfinished: '', ready: true },
-    { current: complete, ending: '...', claims: [fact], unfinished: '' },
-    { current: complete, ending: '…', claims: [fact], unfinished: '' },
-    { current: complete + '. ' + fragment, ending: ' …', claims: [fact], unfinished: fragment },
-    { current: fragment, ending: '...', claims: [], unfinished: fragment },
-    { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' },
-    { current: percentage, ending: '...', claims: [{ excerpt: percentage, claim: percentage }], unfinished: '' },
-    { current: percentage + '...', ending: '', claims: [], unfinished: percentage + '...', preservePause: true },
-    { current: date, ending: ' …', claims: [{ excerpt: date, claim: date }], unfinished: '' },
-    ...expressions.map(current => ({
-      current, ending: '', claims: [{ excerpt: current, claim: current }], unfinished: ''
-    }))
+    { current: complete, claims: [fact], unfinished: '', ready: true },
+    { current: complete + '...', claims: [fact], unfinished: '' },
+    { current: complete + '…', claims: [fact], unfinished: '' },
+    { current: complete + '. ' + fragment, claims: [fact], unfinished: fragment },
+    { current: fragment, claims: [], unfinished: fragment },
+    { current: 'Can lakes look pink?', claims: [], unfinished: '' },
+    ...pauses.map(current => ({ current, claims: [{ excerpt: current, claim: current }], unfinished: '' }))
   ]
   const responses = cases.values()
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
@@ -124,10 +119,10 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  for (const { current, ending, claims, unfinished, ready = false, preservePause } of cases) {
-    const result = await provider.select(current + ending, '', undefined, { preservePause })
+  for (const { current, claims, unfinished, ready = false } of cases) {
+    const result = await provider.select(current, '')
     assert.deepEqual(result.claims, claims)
-    assert.equal(result.unfinished, unfinished ? unfinished + ending : '')
+    assert.equal(result.unfinished, unfinished)
     assert.equal(result.ready, ready)
   }
   assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })

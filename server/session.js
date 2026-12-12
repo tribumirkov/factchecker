@@ -1,4 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
+import { endsInPause } from './provider.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
@@ -119,7 +120,7 @@ export function liveSession(provider, send, debit) {
 
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
-  async function selectTurn(turn, signal, { draft, preservePause = false } = {}) {
+  async function selectTurn(turn, signal, draft) {
     const texts = await Promise.all(turn.map(part => part.transcript))
     if (signal.aborted) return {}
     const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
@@ -135,18 +136,42 @@ export function liveSession(provider, send, debit) {
     try {
       if (draft) draft.selecting = true
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]), { preservePause })
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
     }
   }
 
-  function commit({ current, parts, selection, failed }) {
+  function appendContext(text) {
+    if (text) previous = previous ? previous + '\n' + text : text
+  }
+
+  // At a clip limit the selector may already have a complete claim even though
+  // the speaker has paused. Reuse it after quiet or Stop. Resumed speech instead
+  // takes the usual path through selectTurn with the exact carried suffix.
+  function releasePausedClaim() {
+    if (!unfinished?.claim || handling || pending.length || speech.active) return
+    if (!stopped && receivedFrames * frameMs - unfinished.endMs < pauseMs) return
+    const { claim, text, atMs } = unfinished
+    unfinished = undefined
+    appendContext(text)
+    check(claim, atMs)
+  }
+
+  function commit({ current, parts, selection, failed }, forcedEndMs) {
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
-    const split = current.length - (selection?.unfinished.length ?? 0)
-    const complete = current.slice(0, split).trimEnd()
-    if (complete) previous = previous ? previous + '\n' + complete : complete
+    let split = current.length - (selection?.unfinished.length ?? 0)
+    const last = selection?.claims.at(-1)
+    let paused
+    if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
+      const start = current.lastIndexOf(last.excerpt)
+      if (start >= 0 && /^[.\s…]*$/u.test(current.slice(start + last.excerpt.length))) {
+        split = start
+        paused = last
+      }
+    }
+    appendContext(current.slice(0, split).trimEnd())
     unfinished = undefined
     if (!selection) return
 
@@ -160,7 +185,9 @@ export function liveSession(provider, send, debit) {
     }
 
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
+    if (paused) unfinished = { text: current.slice(split), atMs: heardAt(split), claim: paused, endMs: forcedEndMs }
     for (const claim of selection.claims) {
+      if (claim === paused) break
       if (capture.signal.aborted) break
       check(claim, heardAt(current.indexOf(claim.excerpt)))
     }
@@ -171,10 +198,10 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft, preservePause } = turns.shift()
+        const { turn, draft, forcedEndMs } = turns.shift()
         try {
-          const result = await (draft ?? selectTurn(turn, capture.signal, { preservePause }))
-          if (!capture.signal.aborted) commit(result)
+          const result = await (draft ?? selectTurn(turn, capture.signal))
+          if (!capture.signal.aborted) commit(result, forcedEndMs)
         } catch {
           if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
         }
@@ -182,14 +209,15 @@ export function liveSession(provider, send, debit) {
       }
     } finally {
       handling = false
+      releasePausedClaim()
       if (stopped) clearContext()
       doneWhenSettled()
     }
   }
 
-  function flush({ preservePause = false } = {}) {
+  function flush(forcedEndMs) {
     if (!pending.length) return
-    turns.push({ turn: pending, draft: preview?.result, preservePause })
+    turns.push({ turn: pending, draft: preview?.result, forcedEndMs })
     pending = []
     preview = undefined
     void drain()
@@ -201,7 +229,7 @@ export function liveSession(provider, send, debit) {
     const draft = { controller: new AbortController(), selecting: false }
     preview = draft
     const signal = AbortSignal.any([draft.controller.signal, capture.signal])
-    draft.result = selectTurn(pending, signal, { draft }).then(result => {
+    draft.result = selectTurn(pending, signal, draft).then(result => {
       if (preview === draft) {
         draft.selecting = false
         const quiet = receivedFrames * frameMs - pending.at(-1).endMs
@@ -214,7 +242,7 @@ export function liveSession(provider, send, debit) {
   function transcribe(segment) {
     if (waiting >= maxTranscriptsWaiting) {
       send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
-      flush({ preservePause: true })
+      flush()
       return
     }
     if (!hasAllowance('audio', segment.durationMs)) return
@@ -228,9 +256,7 @@ export function liveSession(provider, send, debit) {
     waiting++
     pending.push({ transcript, atMs: segment.atMs, endMs: segment.endMs })
     // Bound latency for continuous speakers and let the selector carry an unfinished tail.
-    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) {
-      flush({ preservePause: !stopped })
-    }
+    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) flush(segment.endMs)
   }
 
   function stop() {
@@ -239,6 +265,7 @@ export function liveSession(provider, send, debit) {
     const last = speech.finish()
     if (last) transcribe(last)
     flush()
+    releasePausedClaim()
     if (!handling) clearContext()
     doneWhenSettled()
   }
@@ -260,6 +287,7 @@ export function liveSession(provider, send, debit) {
         preview.controller.abort()
         preview = undefined
       }
+      releasePausedClaim()
       if (!pending.length || speech.active) return
       const quiet = elapsed - pending.at(-1).endMs
       // A slow decision can still be superseded if the speaker resumes.
