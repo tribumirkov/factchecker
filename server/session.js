@@ -13,7 +13,8 @@ export function liveSession(provider, send, debit) {
   const capture = new AbortController()
   const research = new AbortController()
   const turns = []
-  const seen = new Set()
+  // Only cards from this session can be the basis of a later qualification.
+  const issued = new Map()
   let pending = []
   let waiting = 0
   let handling = false
@@ -36,6 +37,7 @@ export function liveSession(provider, send, debit) {
     preview = undefined
     previous = ''
     unfinished = undefined
+    issued.clear()
   }
 
   function doneWhenSettled() {
@@ -75,21 +77,22 @@ export function liveSession(provider, send, debit) {
     return false
   }
 
-  function check({ claim, excerpt }, atMs) {
+  function check({ claim, excerpt, followUpTo }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
       discard()
       return
     }
 
-    const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
-    if (!key || seen.has(key)) return
+    // Keep units and signs so a correction from 5 to 5% or −5 is a different check.
+    const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}%+−-]+/gu, ' ').trim()
+    if (!key || issued.has(key)) return
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
-    seen.add(key)
     const id = String(++claimNumber)
-    send({ type: 'claim', id, excerpt, atMs })
+    const card = { type: 'claim', id, excerpt, atMs }
+    if (followUpTo) card.followUp = claim
+    send(card)
     if (inFlight >= maxResearchInFlight) {
-      seen.delete(key)
       send({
         type: 'result', id, status: 'unavailable', sources: [],
         explanation: 'Too many checks were in progress. This check could not start.'
@@ -97,6 +100,7 @@ export function liveSession(provider, send, debit) {
       return
     }
 
+    issued.set(key, { id, claim })
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
     provider.verify(claim, AbortSignal.any([research.signal, deadline]))
@@ -104,7 +108,7 @@ export function liveSession(provider, send, debit) {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
       })
       .catch(() => {
-        seen.delete(key)
+        issued.delete(key)
         if (research.signal.aborted) return
         send({
           type: 'result', id, status: 'unavailable', sources: [],
@@ -135,7 +139,7 @@ export function liveSession(provider, send, debit) {
     try {
       if (draft) draft.selecting = true
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]), [...issued.values()])
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
@@ -268,7 +272,6 @@ export function liveSession(provider, send, debit) {
     close() {
       research.abort()
       discard()
-      seen.clear()
     }
   }
 }

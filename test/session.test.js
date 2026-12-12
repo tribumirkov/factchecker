@@ -23,6 +23,78 @@ function microphone(t, session) {
 const selected = text => ({ claims: [{ excerpt: text, claim: text }], unfinished: '' })
 const evidence = { status: 'unclear', explanation: 'Synthetic result', sources: [] }
 
+test('a late qualifier gets its own check while the first is pending, even after a long pause', async t => {
+  const first = 'The local party won the election.'
+  const later = '80% in every district.'
+  const qualified = 'The local party won the election with 80% in every district.'
+  const clips = [first, later, later]
+  const original = Promise.withResolvers()
+  const requests = []
+  const events = []
+  const issued = []
+  const session = liveSession({
+    transcribe: async () => clips.shift(),
+    select: async (current, _previous, _signal, cards) => {
+      issued.push(cards)
+      if (current === first) return selected(first)
+      return { ready: true, unfinished: '', claims: [{ excerpt: current, claim: qualified, followUpTo: '1' }] }
+    },
+    verify: async claim => {
+      requests.push(claim)
+      return claim === first ? original.promise : { ...evidence, status: 'contradicted' }
+    }
+  }, event => events.push(event))
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(15, 300)
+  await setImmediate()
+  assert.deepEqual(events, [{ type: 'claim', id: '1', excerpt: first, atMs: 0 }])
+  speak(12, 7)
+  await setImmediate()
+  speak(12, 25)
+  await setImmediate()
+  session.stop()
+  assert.deepEqual(issued, [
+    [], [{ id: '1', claim: first }], [{ id: '1', claim: first }, { id: '2', claim: qualified }]
+  ])
+  assert.deepEqual(requests, [first, qualified], 'a repeated follow-up must not start another search')
+  assert.deepEqual(events[1], { type: 'claim', id: '2', excerpt: later, followUp: qualified, atMs: 31500 })
+  assert.deepEqual(events[2], { type: 'result', id: '2', ...evidence, status: 'contradicted' })
+  original.resolve({ ...evidence, status: 'supported' })
+  await setImmediate()
+  assert.deepEqual(events.slice(3), [
+    { type: 'stopped' }, { type: 'result', id: '1', ...evidence, status: 'supported' }, { type: 'done' }
+  ])
+})
+
+test('a correction after a result preserves the original and uses a separate research allowance', async t => {
+  const first = 'The annual fee increased by 5.'
+  const next = 'The annual fee increased by 5%.'
+  const words = 'I meant 5%.'
+  const parts = [first, words]
+  const events = []
+  const charges = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async text => text === first ? selected(text)
+      : { unfinished: '', claims: [{ excerpt: text, claim: next, followUpTo: '1' }] },
+    verify: async () => evidence
+  }, event => events.push(event), kind => { charges.push(kind); return true })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(10, 28)
+  await setImmediate()
+  const finished = structuredClone(events)
+  speak(8, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(charges, ['audio', 'research', 'audio', 'research'])
+  assert.deepEqual(events.slice(0, 2), finished)
+  assert.equal(events[3].followUp, next)
+  assert.equal(events[3].excerpt, words)
+  assert.deepEqual(events.map(event => event.type), ['claim', 'result', 'stopped', 'claim', 'result', 'done'])
+})
+
 test('a ready selection starts research during the short pause and is used only once', async t => {
   const calls = []
   const checks = []
@@ -81,11 +153,13 @@ test('selection gets this entire talk across pauses and holds a source until it 
   const joined = source.slice(0, -1) + ' ' + detail
   const parts = [intro, aside, source, detail, 'Thank you.']
   const calls = []
+  const issued = []
   const checks = []
   const events = []
   const provider = {
     transcribe: async () => parts.shift(),
-    select: async (current, previous) => {
+    select: async (current, previous, _signal, cards) => {
+      issued.push(cards)
       calls.push({ current, previous })
       if (current === source) return { claims: [], unfinished: source, ready: false }
       if (current === joined && previous.includes(intro)) {
@@ -124,6 +198,8 @@ test('selection gets this entire talk across pauses and holds a source until it 
   fresh.stop()
   await setImmediate()
   assert.deepEqual(calls.at(-1), { current: aside, previous: '' })
+  assert.deepEqual(issued.at(-2), [{ id: '1', claim }])
+  assert.deepEqual(issued.at(-1), [])
 })
 
 test('Stop reuses the pending selection and never researches a bare attribution', async t => {

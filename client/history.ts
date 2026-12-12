@@ -46,7 +46,7 @@ function sessionRow(listening: string, checks: HistoryItem[], observer: Intersec
     if (!session.open || session.childElementCount > 1) return
     const list = document.createElement('ol')
     for (const check of checks) {
-      const card = claimCard(check.excerpt, check.heard, true)
+      const card = claimCard(check, check.heard, true)
       card.finish(check)
       list.append(card.item)
     }

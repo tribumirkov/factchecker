@@ -40,7 +40,8 @@ export function createSummaryHandler(provider, accounts) {
       const count = Math.min(checks.length, 40)
       const findings = Array.from({ length: count }, (_, i) => {
         const check = checks[Math.round(i * (checks.length - 1) / Math.max(1, count - 1))]
-        return { status: check.status, excerpt: check.excerpt.slice(0, 250), explanation: check.explanation.slice(0, 500) }
+        const assertion = member ? check.followUp ?? check.excerpt : check.excerpt
+        return { status: check.status, excerpt: assertion.slice(0, 250), explanation: check.explanation.slice(0, 500) }
       })
       const job = provider.summarize(findings, AbortSignal.timeout(12000)).then(summary => {
         // Attach to this version of the session. A later check invalidates the cache automatically.

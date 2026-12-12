@@ -12,7 +12,7 @@ const primary = byId<HTMLButtonElement>('primary')
 const clearSession = byId<HTMLButtonElement>('clear-session')
 const latest = byId<HTMLButtonElement>('latest')
 const notice = byId<HTMLParagraphElement>('notice')
-const cardById = new Map<string, ReturnType<typeof claimCard> & { excerpt: string; heard: number }>()
+const cardById = new Map<string, ReturnType<typeof claimCard> & { heard: number }>()
 let signedIn = false
 let signInRequired = false
 let localHistory = false
@@ -135,9 +135,9 @@ function changeFeed(mutate: () => void, appended = false) {
 function addClaim(event: Extract<SessionEvent, { type: 'claim' }>) {
   if (cardById.has(event.id)) return
   changeFeed(() => {
-    const card = claimCard(event.excerpt, event.atMs)
+    const card = claimCard(event, event.atMs)
     cards.append(card.item)
-    cardById.set(event.id, { ...card, excerpt: event.excerpt, heard: started + event.atMs })
+    cardById.set(event.id, { ...card, heard: started + event.atMs })
     pending++
   }, true)
 }
@@ -153,7 +153,8 @@ function setResult(event: Extract<SessionEvent, { type: 'result' }>) {
     const current = generation
     const { status, explanation, sources } = event
     void saveLocalCheck({
-      listening, position: Number(event.id), heard: card.heard, excerpt: card.excerpt, status, explanation, sources
+      listening, position: Number(event.id), heard: card.heard, excerpt: card.excerpt,
+      followUp: card.followUp, status, explanation, sources
     }).catch(() => {
       if (current === generation) say('A check could not be saved to this browser’s history.')
     })

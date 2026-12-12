@@ -6,15 +6,21 @@ import { createApp } from '../../server/index.js'
 
 const excerpt = 'The House has 435 seats.'
 const explanation = 'Federal law sets 435 full-voting seats.'
+const detail = 'All of them in one state.'
+const qualified = 'All 435 House seats belong to one state.'
 const provider = {
   async transcribe(wav) {
     if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.readUInt32LE(24) !== 24000) {
       throw new Error('Expected 24 kHz WAV')
     }
-    return excerpt
+    // The test microphone sends a longer tone for the second phrase.
+    return wav.readUInt32LE(40) > 3 * 24000 * 2 ? detail : excerpt
   },
 
-  async select(text) {
+  async select(text, _previous, _signal, issued) {
+    if (text === detail && issued[0]?.claim === excerpt) {
+      return { ready: true, claims: [{ claim: qualified, excerpt: text, followUpTo: issued[0].id }], unfinished: '' }
+    }
     return { ready: true, claims: [{ claim: text, excerpt: text }], unfinished: '' }
   },
 
@@ -22,14 +28,23 @@ const provider = {
     if (checks.length === 1 && checks[0].excerpt === excerpt) {
       return 'The legal size of the House matches the reported seat count.'
     }
+    if (checks.length === 2 && checks[0].excerpt === excerpt && checks[1].excerpt === qualified) {
+      return 'The House seat count was accurate, but the distribution was wrong.'
+    }
     if (checks.map(check => check.status).join() === 'contradicted,supported,unclear') {
       return 'School counts matched records, but the city overstated park openings and growth remains uncertain.'
     }
     throw new Error('Unexpected summary input')
   },
 
-  async verify(_claim, signal) {
+  async verify(claim, signal) {
     await setTimeout(1700, undefined, { signal })
+    if (claim === qualified) {
+      return {
+        status: 'contradicted', explanation: 'Seats are apportioned among states.',
+        sources: [{ title: 'Apportionment', url: 'https://www.census.gov/', offset: 35 }]
+      }
+    }
     return {
       status: 'supported',
       explanation,
