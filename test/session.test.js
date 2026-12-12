@@ -237,6 +237,25 @@ for (const name of ['Donald', 'McDonald']) {
   })
 }
 
+test('two checks sharing an excerpt cannot split a later name', async t => {
+  const excerpt = 'Donald won gold and silver...'
+  const parts = [excerpt, 'I wonder if', 'McDonald won gold and silver...']
+  const cards = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => ({
+      claims: ['Donald won gold.', 'Donald won silver.'].map(claim => ({ excerpt, claim })),
+      unfinished: '', paused: false, ready: false
+    }),
+    verify: async () => evidence
+  }, event => { if (event.type === 'claim') cards.push(event) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  assert.deepEqual(cards.map(card => card.atMs), [0, 0])
+})
+
 test('overlapping excerpts retain their timestamp before a separate trailing thought', async t => {
   const sentence = 'Bananas, which are berries, grow on herbs.'
   const parts = [sentence + ' As for', 'other fruits,', 'I wonder which are berries...']

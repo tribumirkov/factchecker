@@ -145,9 +145,21 @@ test('at the clip limit the selector can identify omitted hesitation in any scri
   assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '', paused: true })
 })
 
+test('a rejected final excerpt cannot mark the surviving claim as unpaused', async t => {
+  const valid = { excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.' }
+  const invalid = { excerpt: 'Unspoken', claim: 'Unspoken.' }
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: false, claims: [valid, invalid], unfinished: '', paused: true })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const selection = await openAIProvider('test').select('Sales grew 5%...', '', undefined, { atLimit: true })
+  assert.deepEqual(selection, { ready: false, claims: [valid], unfinished: '' })
+})
+
 test('a repeated attribution after an apostrophe keeps its final position and pause', async t => {
   const phrase = 'OMS a annoncé hier 30 cas'
-  const current = "Est-ce que l’" + phrase + ' ? Paris est en France. Oui, l’' + phrase + ', euh…'
   const fact = { excerpt: 'Paris est en France.', claim: 'Paris est en France.' }
   const report = { excerpt: phrase, claim: phrase }
   t.mock.method(globalThis, 'fetch', async () => {
@@ -156,9 +168,12 @@ test('a repeated attribution after an apostrophe keeps its final position and pa
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
-  assert.deepEqual(result.claims, [fact, report])
-  assert.equal(result.paused, true)
+  for (const prefix of ['Est-ce que l’', 'Est-ce que ']) {
+    const current = prefix + phrase + ' ? Paris est en France. Oui, l’' + phrase + ', euh…'
+    const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
+    assert.deepEqual(result.claims, [fact, report])
+    assert.equal(result.paused, true)
+  }
 })
 
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {

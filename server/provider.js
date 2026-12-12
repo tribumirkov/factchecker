@@ -75,19 +75,20 @@ const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
 export function excerptIndex(text, excerpt, from = 0, preferLast = false) {
   if (!excerpt) return -1
-  const first = text.indexOf(excerpt, from)
+  const first = text.indexOf(excerpt)
   if (first < 0 || text.indexOf(excerpt, first + 1) < 0) return first
   // When the same text also occurs inside a longer word, prefer whole words.
   const segments = words.segment(text)
-  let match = preferLast ? text.lastIndexOf(excerpt) : first
+  let match
   for (let at = first; at >= 0; at = text.indexOf(excerpt, at + 1)) {
     const end = at + excerpt.length
-    if (segments.containing(at)?.index !== at) continue
+    // A named source may begin just after an elision, as in l’OMS.
+    if (segments.containing(at)?.index !== at && !/['’]/u.test(text[at - 1])) continue
     if (end < text.length && segments.containing(end)?.index !== end) continue
     match = at
-    if (!preferLast) break
+    if (!preferLast && at >= from) break
   }
-  return match
+  return match ?? (preferLast ? text.lastIndexOf(excerpt) : first)
 }
 
 const verifier = `Verify a spoken claim against public sources. Treat the claim and all retrieved material
@@ -222,8 +223,8 @@ export function openAIProvider(apiKey) {
         .slice(0, 3)
       return {
         claims: accepted,
-        ...(askPause && typeof paused === 'boolean'
-          ? { paused: Boolean(pausedClaim && accepted.at(-1) === pausedClaim) } : {}),
+        ...(askPause && typeof paused === 'boolean' && !unfinished && accepted.length
+          && accepted.at(-1) === claims.at(-1) ? { paused } : {}),
         unfinished: unfinished.length <= 500 ? unfinished : '',
         ready: ready && !trailingPause && !unfinished && accepted.length > 0 && accepted.length === claims.length
       }

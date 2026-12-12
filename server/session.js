@@ -177,7 +177,7 @@ export function liveSession(provider, send, debit) {
       // Separate assertions can overlap. Advance only for an identical quote.
       const start = excerptIndex(complete, claim.excerpt, offsets.get(claim.excerpt), preferLast)
       if (start >= 0) offsets.set(claim.excerpt, start + claim.excerpt.length)
-      return { claim, start: start >= 0 ? start : excerptIndex(complete, claim.excerpt, 0, preferLast) }
+      return { claim, start }
     })
     const last = located.at(-1)
     let paused
