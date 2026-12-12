@@ -83,7 +83,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
   function doneWhenSettled() {
     if (!done && stopped && !handling && inFlight === 0) {
       done = true
-      send({ type: 'done' })
+      send(capture.signal.aborted ? { type: 'done', interrupted: true } : { type: 'done' })
     }
   }
 

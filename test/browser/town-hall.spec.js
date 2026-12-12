@@ -127,8 +127,10 @@ test('keeps speech order and scroll position, then saves completed checks in thi
   result('1', 'contradicted', explanation, [{ title: 'Parks report', url: 'https://city.example/parks', offset: explanation.length }])
   result('3', 'unclear', 'The comparison year is missing.')
   result('4', 'unavailable', 'Could not finish.')
+  const recap = page.waitForRequest('**/history/summary')
   socket.send(JSON.stringify({ type: 'done' }))
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
+  expect((await recap).postDataJSON().checks[2].excerpt).toBe('The city grew faster than the county.')
   await expect(cards.locator('blockquote')).toHaveText([
     /24 parks/, /54 schools/, /grew faster/, /will fail/
   ])
@@ -286,6 +288,10 @@ async function signIn(page, request, email) {
 for (const signedIn of [false, true]) {
   const storage = signedIn ? 'account' : 'local'
   test('a follow-up keeps its own evidence in the feed and ' + storage + ' history', async ({ page, request }, info) => {
+    let summaryRequests = 0
+    page.on('request', request => {
+      if (request.url().endsWith('/history/summary')) summaryRequests++
+    })
     await page.setViewportSize({ width: 360, height: 740 })
     await syntheticMic(page)
     await page.goto(signedIn ? 'http://127.0.0.1:4176/' : 'http://127.0.0.1:4175/')
@@ -312,10 +318,19 @@ for (const signedIn of [false, true]) {
       await expect(pair.last().getByRole('link')).toHaveAttribute('href', 'https://www.census.gov/')
     }
     await checkPair(cards)
+    const recap = 'The House seat count was accurate, but the distribution was wrong.'
+    // Read storage before the listener has ever opened history.
+    await expect.poll(() => page.evaluate(async account => {
+      const { items } = account
+        ? await (await fetch('/history')).json()
+        : await (await import('/local-history.js')).localHistoryPage(null, false)
+      return items.find(item => item.position === 2)?.summary
+    }, signedIn)).toBe(recap)
     await page.reload()
     await page.getByRole('button', { name: 'Fact-check history' }).click()
     const session = page.locator('.history-session > summary')
-    await expect(session).toContainText('The House seat count was accurate, but the distribution was wrong.')
+    await expect(session).toContainText(recap)
+    expect(summaryRequests).toBe(signedIn ? 0 : 1)
     await session.click()
     await checkPair(page.locator('#saved .card'))
     expect(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

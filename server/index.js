@@ -8,7 +8,7 @@ import { frameBytes } from './audio.js'
 import { openAIProvider } from './provider.js'
 import { liveSession } from './session.js'
 import { listeningId } from './store.js'
-import { createSummaryHandler, isLoopback } from './summary.js'
+import { createSummaries, isLoopback } from './summary.js'
 
 const root = new URL('../', import.meta.url)
 const assets = new Map([
@@ -25,7 +25,7 @@ const assets = new Map([
 ])
 
 export function createApp({ provider, accounts, tls, revision = 'local' } = {}) {
-  const summarize = createSummaryHandler(provider, accounts)
+  const summaries = createSummaries(provider, accounts)
   const assetsByPath = new Map([...assets].map(([url, [path, mime]]) =>
     [url, { body: readFileSync(new URL(path, root)), mime }]))
   const serve = (request, response) => {
@@ -37,7 +37,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
       "default-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     response.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()')
     if (path === '/history/summary') {
-      void summarize(request, response).catch(() => json(response, 503, { ok: false }))
+      void summaries.handle(request, response).catch(() => json(response, 503, { ok: false }))
       return
     }
     if (accounts && (path === '/history' || path?.startsWith('/auth/'))) {
@@ -117,7 +117,12 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           }
         }
         connection.send(JSON.stringify(event))
-        if (event.type === 'done') connection.close()
+        if (event.type === 'done') {
+          connection.close()
+          if (member && listening && !event.interrupted) {
+            void summaries.saved(member.owner, listening).catch(() => { /* History can retry. */ })
+          }
+        }
       }
       const session = liveSession(provider, send, debit, () => connection.readyState === WebSocket.OPEN)
       const expiry = member && setTimeout(() => connection.terminate(),
