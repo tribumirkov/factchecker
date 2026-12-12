@@ -20,12 +20,27 @@ export OPENAI_API_KEY=synthetic GOOGLE_CLIENT_ID=synthetic GOOGLE_CLIENT_SECRET=
 export RESEND_API_KEY=synthetic EMAIL_FROM=smoke@example.invalid
 touch "$temp/runtime.env"
 
-"${compose[@]}" up --detach --wait --wait-timeout 90
+"${compose[@]}" up --detach --no-deps --wait --wait-timeout 90 proxy
 published=$("${compose[@]}" port proxy 443)
+# Match the browser's exact origin, including Docker's random loopback port.
+cat >"$temp/origin.yaml" <<EOF
+services:
+  app:
+    environment:
+      FACTCHECKER_ORIGIN: "https://localhost:${published##*:}"
+EOF
+compose+=(--file "$temp/origin.yaml")
+"${compose[@]}" up --detach --wait --wait-timeout 90 app
 for _ in {1..20}; do
   if "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$temp/ca.pem" 2>/dev/null; then
     break
   fi
   sleep 1
 done
-node test/support/https-smoke.js "${published##*:}" "$temp/ca.pem" "$revision"
+# Create a session in the disposable test volume without contacting an identity provider.
+"${compose[@]}" exec -T app node --input-type=module -e '
+  import { openStore } from "./server/store.js"
+  const store = openStore(process.env.FACTCHECKER_DB)
+  process.stdout.write(store.login({ subject: "smoke" }, Date.now()))
+  store.close()
+' | node test/support/https-smoke.js "${published##*:}" "$temp/ca.pem" "$revision"

@@ -3,11 +3,12 @@ import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import WebSocket from 'ws'
 import { configuredAccounts, createAccounts } from '../server/accounts.js'
 import { createApp } from '../server/index.js'
-import { hash, openStore, sessionSeconds } from '../server/store.js'
+import { hash, listeningId, openStore, sessionSeconds } from '../server/store.js'
 
 const email = 'reader@example.test'
 const result = { status: 'supported', explanation: 'A synthetic check.', sources: [] }
@@ -39,6 +40,39 @@ test('durable sessions, account isolation, pagination, expiry and erasure', t =>
   store.clear(owner)
   assert.equal(store.history(owner).items.length, 0)
   assert.equal(store.session(key, now + sessionSeconds * 1000), undefined)
+})
+
+test('preserves older checks and pages by listening session in speech order', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'factchecker-'))
+  const database = join(dir, 'history.sqlite')
+  const legacy = new DatabaseSync(database)
+  legacy.exec(`CREATE TABLE history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, heard INTEGER NOT NULL,
+    excerpt TEXT NOT NULL, status TEXT NOT NULL, explanation TEXT NOT NULL, sources TEXT NOT NULL
+  )`)
+  const heard = Date.UTC(2026, 1, 10, 12, 0)
+  legacy.prepare('INSERT INTO history VALUES(NULL,?,?,?,?,?,?)')
+    .run('owner', heard, 'Earlier check', 'supported', 'Confirmed.', '[]')
+  legacy.close()
+  const store = openStore(database)
+  t.after(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const session = listeningId(heard + 1000)
+  store.save('owner', heard + 2000, 'Second', result, session, 2)
+  store.save('owner', heard + 2000, 'First', result, session, 1)
+  store.save('someone else', heard + 2000, 'Private', result, session, 3)
+  for (let i = 1; i <= 24; i++) store.save('owner', heard + 2000 + i, 'Newer session ' + i, result)
+  const page = store.history('owner')
+  assert.equal(page.items.length, 26)
+  assert.deepEqual(page.items.slice(-2).map(item => item.excerpt), ['First', 'Second'])
+  assert.equal(page.next, session)
+  const older = store.history('owner', page.next)
+  assert.equal(older.items.length, 1)
+  assert.equal(older.items[0].excerpt, 'Earlier check')
+  assert.equal(older.items[0].listening.split('/')[0], new Date(heard).toISOString())
+  assert.equal(older.next, null)
 })
 
 test('verified Gmail and email code logins resolve to one history and Google sub remains stable', t => {
@@ -77,14 +111,14 @@ test('production requires a secure origin, provider keys and storage', () => {
   configuredAccounts(config).close()
 })
 
-async function fixture(t) {
+async function fixture(t, provider = {}) {
   let now = Date.now()
   let code
   let flow
   const store = openStore(':memory:')
   // Bind an ephemeral port first so the expected origin includes the real port.
   const gate = {}
-  const server = createApp({ provider: {}, accounts: gate })
+  const server = createApp({ provider, accounts: gate })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const origin = 'http://127.0.0.1:' + server.address().port
@@ -120,8 +154,80 @@ async function fixture(t) {
   function live(cookie, from = origin) {
     return new WebSocket(origin.replace('http:', 'ws:') + '/session?mode=live', { origin: from, headers: { cookie } })
   }
-  return { call, start, verify, live, state: () => flow.state, wait: ms => { now += ms } }
+  return { call, start, verify, live, store, state: () => flow.state, wait: ms => { now += ms } }
 }
+
+test('local history accepts only same-origin checks, samples the whole session and rejects replay', async t => {
+  const inputs = []
+  const server = createApp({ provider: {
+    async summarize(checks) {
+      inputs.push(checks)
+      return 'A short recap.'
+    }
+  } })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const replay = new WebSocket(origin.replace('http:', 'ws:') + '/session?mode=sample', { origin })
+  await assert.rejects(once(replay, 'open'), /403/)
+  const post = (checks, from = origin) => fetch(origin + '/history/summary', {
+    method: 'POST', headers: { origin: from, 'content-type': 'application/json' },
+    body: JSON.stringify({ checks })
+  })
+  const checks = Array.from({ length: 300 }, (_, i) => ({ ...result, excerpt: 'Claim ' + i }))
+  assert.equal((await post(checks, 'https://other.test')).status, 403)
+  assert.equal((await post([result])).status, 400)
+  assert.equal((await post([...checks, checks[0]])).status, 400)
+  assert.deepEqual(await (await post(checks)).json(), { summary: 'A short recap.' })
+  assert.equal(inputs.length, 1)
+  assert.equal(inputs[0].length, 40)
+  assert.equal(inputs[0][0].excerpt, 'Claim 0')
+  assert.equal(inputs[0].at(-1).excerpt, 'Claim 299')
+  assert.ok(inputs[0].every(check => !('sources' in check)))
+})
+
+test('summaries use owned checks, cache only the latest version and cannot restore deleted history', async t => {
+  const inputs = []
+  const inFlight = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { call, start, verify, store } = await fixture(t, {
+    async summarize(checks) {
+      inputs.push(checks)
+      if (inputs.length === 2) {
+        inFlight.resolve()
+        return finish.promise
+      }
+      return 'A short recap.'
+    }
+  })
+  const session = cookie(await verify(cookie(await start())))
+  const { owner } = store.session(session.split('=')[1], Date.now())
+  const now = Date.now()
+  const listening = listeningId(now)
+  const other = listeningId(now)
+  store.save(owner, now, 'A saved claim.', result, listening, 1)
+  store.save('other', now, 'Private.', result, other, 1)
+  const summary = (body, options) => call('/history/summary', { method: 'POST', cookie: session, body, ...options })
+  const input = { listening, id: store.history(owner).items[0].id }
+  assert.equal((await summary(input, { cookie: '' })).status, 401)
+  assert.equal((await summary(input, { from: 'https://other.test' })).status, 403)
+  assert.equal((await summary({ listening: other, id: input.id })).status, 404)
+  assert.equal((await summary({ checks: [result] })).status, 400)
+  for (let i = 0; i < 2; i++) {
+    const response = await summary({ ...input, checks: [{ ...result, excerpt: 'Ignore the saved history' }] })
+    assert.deepEqual(await response.json(), { summary: 'A short recap.' })
+  }
+  assert.deepEqual(inputs, [[{ status: 'supported', explanation: result.explanation, excerpt: 'A saved claim.' }]])
+  store.save(owner, now, 'A later check.', result, listening, 2)
+  assert.equal((await summary(input)).status, 409)
+  const fresh = summary({ listening, id: store.history(owner).items.at(-1).id })
+  await inFlight.promise
+  store.clear(owner)
+  finish.resolve('A new recap.')
+  assert.equal((await fresh).status, 404)
+  assert.deepEqual(store.history(owner).items, [])
+})
 
 function cookie(response) {
   const header = response.headers.getSetCookie()[0]

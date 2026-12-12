@@ -6,10 +6,11 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { configuredAccounts, json } from './accounts.js'
 import { frameBytes } from './audio.js'
 import { openAIProvider } from './provider.js'
-import { liveSession, sampleSession } from './session.js'
+import { liveSession } from './session.js'
+import { listeningId } from './store.js'
+import { createSummaryHandler, isLoopback } from './summary.js'
 
 const root = new URL('../', import.meta.url)
-const fixture = JSON.parse(readFileSync(new URL('./sample-town-hall.json', import.meta.url), 'utf8'))
 const assets = new Map([
   ['/', ['client/index.html', 'text/html']],
   ['/google-g.png', ['client/google-g.png', 'image/png']],
@@ -17,11 +18,14 @@ const assets = new Map([
   ['/app.js', ['dist/app.js', 'text/javascript']],
   ['/card.js', ['dist/card.js', 'text/javascript']],
   ['/account.js', ['dist/account.js', 'text/javascript']],
+  ['/history.js', ['dist/history.js', 'text/javascript']],
+  ['/local-history.js', ['dist/local-history.js', 'text/javascript']],
   ['/capture.js', ['dist/capture.js', 'text/javascript']],
   ['/pcm.js', ['client/pcm.js', 'text/javascript']]
 ])
 
 export function createApp({ provider, accounts, tls, revision = 'local' } = {}) {
+  const summarize = createSummaryHandler(provider, accounts)
   const assetsByPath = new Map([...assets].map(([url, [path, mime]]) =>
     [url, { body: readFileSync(new URL(path, root)), mime }]))
   const serve = (request, response) => {
@@ -32,6 +36,10 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
     response.setHeader('Content-Security-Policy',
       "default-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     response.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()')
+    if (path === '/history/summary') {
+      void summarize(request, response).catch(() => json(response, 503, { ok: false }))
+      return
+    }
     if (accounts && (path === '/history' || path?.startsWith('/auth/'))) {
       void accounts.handle(request, response, path, digest => {
         for (const socket of sockets.clients) {
@@ -77,11 +85,10 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
     if (mode === 'live' && accounts && origin === accounts.origin) {
       try { member = accounts.account(request) } catch { /* Deny on storage failure. */ }
     }
-    const local = !accounts && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
-    const allowed = mode === 'sample' || (mode === 'live' && provider && (member || local))
-    const peers = [...sockets.clients].filter(client => client.mode === mode)
-    const full = peers.length >= (mode === 'live' ? 8 : 32)
-    const duplicate = member && peers.some(client => client.owner === member.owner && client.readyState === WebSocket.OPEN)
+    const local = !accounts && isLoopback(host)
+    const allowed = mode === 'live' && provider && (member || local)
+    const full = sockets.clients.size >= 8
+    const duplicate = member && [...sockets.clients].some(client => client.owner === member.owner && client.readyState === WebSocket.OPEN)
     if (path !== '/session' || !sameOrigin || !allowed || full || duplicate) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
@@ -89,9 +96,9 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
 
     sockets.handleUpgrade(request, socket, head, connection => {
       const started = Date.now()
+      const listening = listeningId(started)
       const claims = new Map()
       const debit = member && ((kind, amount) => accounts.store.take(member.owner, kind, amount, Date.now()))
-      connection.mode = mode
       if (member) {
         connection.digest = member.digest
         connection.owner = member.owner
@@ -103,7 +110,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           const claim = claims.get(event.id)
           claims.delete(event.id)
           try {
-            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt, event)
+            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt, event, listening, Number(claim.id))
           } catch {
             connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
           }
@@ -111,7 +118,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
         connection.send(JSON.stringify(event))
         if (event.type === 'done') connection.close()
       }
-      const session = mode === 'sample' ? sampleSession(fixture.turns, send) : liveSession(provider, send, debit)
+      const session = liveSession(provider, send, debit)
       const expiry = member && setTimeout(() => connection.terminate(),
         Math.min(member.expires - Date.now(), 61 * 60 * 1000))
       connection.on('error', () => connection.terminate())
@@ -120,8 +127,8 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
         session.close()
       })
       connection.on('message', (data, isBinary) => {
-        if (isBinary) session.audio?.(data)
-        else if (data.toString() === 'stop') session.stop?.()
+        if (isBinary) session.audio(data)
+        else if (data.toString() === 'stop') session.stop()
       })
       send({ type: 'ready' })
     })

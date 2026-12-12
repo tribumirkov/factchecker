@@ -1,19 +1,21 @@
 import { keepScreenAwake, openMicrophone } from './capture.js'
 import { byId, setupAccount } from './account.js'
 import { claimCard } from './card.js'
+import { saveLocalCheck } from './local-history.js'
 import type { SessionEvent } from './events.js'
 
-type Mode = 'idle' | 'connecting' | 'live' | 'sample' | 'review'
+type Mode = 'idle' | 'connecting' | 'live' | 'review'
 const feed = byId<HTMLElement>('feed')
 const cards = byId<HTMLOListElement>('cards')
 const empty = byId<HTMLElement>('empty')
 const primary = byId<HTMLButtonElement>('primary')
-const secondary = byId<HTMLButtonElement>('secondary')
+const clearSession = byId<HTMLButtonElement>('clear-session')
 const latest = byId<HTMLButtonElement>('latest')
 const notice = byId<HTMLParagraphElement>('notice')
-const cardById = new Map<string, ReturnType<typeof claimCard>>()
+const cardById = new Map<string, ReturnType<typeof claimCard> & { excerpt: string; heard: number }>()
 let signedIn = false
 let signInRequired = false
+let localHistory = false
 
 let mode: Mode = 'idle'
 let liveAvailable = false
@@ -21,7 +23,8 @@ const originSupportsMic = window.isSecureContext && Boolean(navigator.mediaDevic
 let connection: WebSocket | undefined
 let microphone: AbortController | undefined
 let generation = 0
-let fromSample = false
+let started = 0
+let listening = ''
 let finished = false
 let pending = 0
 let newBelow = false
@@ -34,13 +37,13 @@ function render() {
     idle: 'Ready',
     connecting: 'Starting',
     live: 'Listening',
-    sample: 'Sample',
     review: finished ? 'Session ended' : 'Finishing checks'
   }[mode]
 
-  const active = mode === 'live' || mode === 'sample' || mode === 'connecting'
+  const active = mode === 'live' || mode === 'connecting'
+  const canReview = mode === 'idle' || (mode === 'review' && finished)
   const login = signInRequired && mode === 'idle'
-  byId('account').hidden = !signedIn || active || (mode === 'review' && !finished)
+  byId('account').hidden = !signedIn || !canReview
   status.hidden = !byId('account').hidden || login
   byId('signin').hidden = !login
   primary.hidden = login
@@ -50,21 +53,18 @@ function render() {
     idle: 'Start listening',
     connecting: 'Cancel',
     live: 'Stop listening',
-    sample: 'Stop sample',
-    review: liveAvailable ? 'Start new session' : 'Replay sample'
+    review: 'Start new session'
   }[mode]
-  secondary.hidden = active || (mode === 'review' && !finished)
-  secondary.textContent = mode === 'idle' ? 'Try a sample town hall' : 'Clear session'
+  byId('session-actions').hidden = !canReview || !(signedIn || localHistory)
+  clearSession.hidden = mode !== 'review'
 
   empty.hidden = cardById.size > 0
   byId('feed-heading').hidden = cardById.size === 0
-  byId('feed-title').textContent = fromSample ? 'Town hall sample' : 'Claim feed'
   byId('claim-count').textContent = `${cardById.size} ${cardById.size === 1 ? 'claim' : 'claims'}${pending ? ` · ${pending} checking` : ''}`
   byId('empty-title').textContent = {
     idle: 'Live fact checks',
     connecting: 'Starting…',
     live: 'Listening for claims',
-    sample: 'Town hall sample',
     review: finished ? 'No claims captured' : 'Microphone off'
   }[mode]
   byId('empty-copy').textContent = {
@@ -72,7 +72,6 @@ function render() {
       : 'Follow the claims in a public talk and see what the sources say.',
     connecting: 'Allow microphone access when your browser asks.',
     live: 'Checkable statements will appear here as the speaker talks.',
-    sample: 'Watch checks appear from a sample public talk.',
     review: finished ? 'You can start another session at any time.'
       : 'We’re checking the last words we heard.'
   }[mode]
@@ -80,13 +79,13 @@ function render() {
   if (mode === 'live') note = 'Microphone on · Keep this screen open.'
   else if (login) note = 'New here? Signing in creates your account.'
   else if (mode === 'idle' && liveAvailable) {
-    note = 'OpenAI processes the audio and transcript of this talk.' +
-      (signedIn ? ' Checked excerpts and results are saved in History.' : '')
+    note = 'OpenAI processes this talk’s audio and transcript and summarizes checks. Excerpts and results are saved ' +
+      (signedIn ? 'to your account.' : 'in this browser.')
   } else if (mode === 'idle') {
-    note = originSupportsMic ? 'Live listening is unavailable. Try the sample below.' : 'Open the secure site to use the microphone.'
-  } else if (mode === 'review' && finished && signedIn && !fromSample) {
-    note = 'Clearing this view keeps completed checks in History.'
-  } else if (mode === 'sample') note = 'Sample only · Microphone off'
+    note = originSupportsMic ? 'Live listening is unavailable.' : 'Open the secure site to use the microphone.'
+  } else if (mode === 'review' && finished && cardById.size) {
+    note = 'Clearing this session keeps saved checks in your history.'
+  }
   byId('footnote').textContent = note
 }
 
@@ -106,7 +105,6 @@ function reset() {
   pending = 0
   newBelow = false
   latest.hidden = true
-  fromSample = false
   finished = false
   mode = 'idle'
   say()
@@ -139,7 +137,7 @@ function addClaim(event: Extract<SessionEvent, { type: 'claim' }>) {
   changeFeed(() => {
     const card = claimCard(event.excerpt, event.atMs)
     cards.append(card.item)
-    cardById.set(event.id, card)
+    cardById.set(event.id, { ...card, excerpt: event.excerpt, heard: started + event.atMs })
     pending++
   }, true)
 }
@@ -151,6 +149,15 @@ function setResult(event: Extract<SessionEvent, { type: 'result' }>) {
     card.finish(event)
     pending--
   })
+  if (localHistory && event.status !== 'unavailable') {
+    const current = generation
+    const { status, explanation, sources } = event
+    void saveLocalCheck({
+      listening, position: Number(event.id), heard: card.heard, excerpt: card.excerpt, status, explanation, sources
+    }).catch(() => {
+      if (current === generation) say('A check could not be saved to this browser’s history.')
+    })
+  }
 }
 
 function endUnexpectedly(message: string) {
@@ -169,12 +176,12 @@ function endUnexpectedly(message: string) {
 
 function stopListening() {
   microphone?.abort()
-  if (mode === 'connecting' || (mode === 'sample' && connection?.readyState === WebSocket.CONNECTING)) {
+  if (mode === 'connecting') {
     reset()
     render()
     return
   }
-  if (mode !== 'live' && mode !== 'sample') return
+  if (mode !== 'live') return
   mode = 'review'
   if (connection?.readyState === WebSocket.OPEN) {
     connection.send('stop')
@@ -184,19 +191,17 @@ function stopListening() {
   }
 }
 
-async function start(next: 'live' | 'sample') {
+async function start() {
   reset()
   const current = generation
-  fromSample = next === 'sample'
-  mode = next === 'sample' ? 'sample' : 'connecting'
+  mode = 'connecting'
   render()
 
-  const url = new URL('/session', location.href)
+  const url = new URL('/session?mode=live', location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.searchParams.set('mode', next)
   const socket = new WebSocket(url)
   connection = socket
-  const capture = next === 'live' ? new AbortController() : undefined
+  const capture = new AbortController()
   microphone = capture
   const connectionTimer = window.setTimeout(() => {
     if (current === generation && !finished) endUnexpectedly('Could not connect to the listening server.')
@@ -207,7 +212,9 @@ async function start(next: 'live' | 'sample') {
   function showLive() {
     if (!ready || !micReady || generation !== current || mode !== 'connecting') return
     mode = 'live'
-    if (capture) void keepScreenAwake(capture.signal)
+    started = Date.now()
+    listening = new Date(started).toISOString() + '/' + crypto.randomUUID()
+    void keepScreenAwake(capture.signal)
     render()
   }
 
@@ -230,12 +237,12 @@ async function start(next: 'live' | 'sample') {
         say(event.message)
         break
       case 'stopped':
-        capture?.abort()
+        capture.abort()
         mode = 'review'
         render()
         break
       case 'done':
-        capture?.abort()
+        capture.abort()
         mode = 'review'
         finished = true
         render()
@@ -254,7 +261,6 @@ async function start(next: 'live' | 'sample') {
     }
   })
 
-  if (!capture) return
   try {
     await openMicrophone(capture.signal, frame => {
       if (!ready || mode !== 'live' || current !== generation || socket.readyState !== WebSocket.OPEN) return
@@ -282,16 +288,12 @@ async function start(next: 'live' | 'sample') {
 }
 
 primary.addEventListener('click', () => {
-  if (mode === 'live' || mode === 'sample' || mode === 'connecting') stopListening()
-  else if (mode === 'review' && !liveAvailable) void start('sample')
-  else if (liveAvailable) void start('live')
+  if (mode === 'live' || mode === 'connecting') stopListening()
+  else if (liveAvailable) void start()
 })
-secondary.addEventListener('click', () => {
-  if (mode === 'idle') void start('sample')
-  else {
-    reset()
-    render()
-  }
+clearSession.addEventListener('click', () => {
+  reset()
+  render()
 })
 latest.addEventListener('click', () => {
   feed.scrollTop = feed.scrollHeight
@@ -321,6 +323,7 @@ window.addEventListener('pagehide', () => {
 try {
   const config = await setupAccount(say, reset)
   signedIn = config.signedIn
+  localHistory = !config.accounts
   signInRequired = config.accounts && !signedIn
   liveAvailable = config.live && originSupportsMic
 } catch {
