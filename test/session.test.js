@@ -23,6 +23,159 @@ function microphone(t, session) {
 const selected = text => ({ claims: [{ excerpt: text, claim: text }], unfinished: '' })
 const evidence = { status: 'unclear', explanation: 'Synthetic result', sources: [] }
 
+test('a ready selection starts research during the short pause and is used only once', async t => {
+  const calls = []
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => 'The council has 12 voting members.',
+    select: async text => { calls.push(text); return { ...selected(text), ready: true } },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(15, 7)
+  await setImmediate()
+  assert.equal(checks.length, 1)
+  speak(0, 25)
+  session.stop()
+  await setImmediate()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(checks, calls)
+})
+
+test('speech resuming during selection invalidates a late ready answer', async t => {
+  const draft = Promise.withResolvers()
+  const parts = ['The local party won.', '80% in every district.']
+  const checks = []
+  const signals = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (text, context, signal) => {
+      signals.push(signal)
+      return signals.length === 1 ? draft.promise : { ...selected(text), ready: true }
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(13, 9)
+  await setImmediate()
+  assert.equal(signals.length, 1)
+  speak(0, 20) // The decision is still in flight beyond the usual pause.
+  speak(4, 0)
+  draft.resolve({ ...selected('The local party won.'), ready: true })
+  await setImmediate()
+  assert.equal(signals[0].aborted, true)
+  assert.deepEqual(checks, [])
+  speak(8, 7)
+  await setImmediate()
+  assert.deepEqual(checks, ['The local party won 80% in every district.'])
+})
+
+test('selection gets this entire talk across pauses and holds a source until it says something', async t => {
+  const intro = 'We are talking about North County.'
+  const aside = 'Thank you for coming.'
+  const source = 'The regional paper reported yesterday.'
+  const detail = 'It opened twelve new schools in 2024.'
+  const claim = 'The regional paper reported that North County opened twelve new schools in 2024.'
+  const joined = source.slice(0, -1) + ' ' + detail
+  const parts = [intro, aside, source, detail, 'Thank you.']
+  const calls = []
+  const checks = []
+  const events = []
+  const provider = {
+    transcribe: async () => parts.shift(),
+    select: async (current, previous) => {
+      calls.push({ current, previous })
+      if (current === source) return { claims: [], unfinished: source, ready: false }
+      if (current === joined && previous.includes(intro)) {
+        return { claims: [{ excerpt: current, claim }], unfinished: '', ready: true }
+      }
+      return { claims: [], unfinished: '', ready: false }
+    },
+    verify: async text => { checks.push(text); return evidence }
+  }
+  const session = liveSession(provider, event => events.push(event))
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (const silence of [25, 230, 75]) {
+    speak(10, silence)
+    await setImmediate()
+  }
+  assert.deepEqual(checks, [])
+  speak(15, 7)
+  await setImmediate()
+  assert.deepEqual(checks, [claim])
+  assert.deepEqual(events[0], { type: 'claim', excerpt: joined, id: '1', atMs: 27500 })
+  speak(8, 25)
+  await setImmediate()
+  assert.deepEqual(calls, [
+    { current: intro, previous: '' },
+    { current: aside, previous: intro },
+    { current: source, previous: [intro, aside].join('\n') },
+    { current: joined, previous: [intro, aside].join('\n') },
+    { current: 'Thank you.', previous: [intro, aside, joined].join('\n') }
+  ])
+  session.stop()
+  const fresh = liveSession(provider, () => {})
+  t.after(() => fresh.close())
+  parts.push(aside)
+  for (let frame = 0; frame < 5; frame++) fresh.audio(voice)
+  fresh.stop()
+  await setImmediate()
+  assert.deepEqual(calls.at(-1), { current: aside, previous: '' })
+})
+
+test('Stop reuses the pending selection and never researches a bare attribution', async t => {
+  const response = Promise.withResolvers()
+  let calls = 0
+  const events = []
+  const source = 'The paper said yesterday.'
+  const session = liveSession({
+    transcribe: async () => source,
+    select: async () => { calls++; return response.promise }
+  }, event => events.push(event))
+  t.after(() => session.close())
+  microphone(t, session)(10, 7)
+  await setImmediate()
+  assert.equal(calls, 1)
+  session.stop()
+  assert.deepEqual(events.map(event => event.type), ['stopped'])
+  response.resolve({ claims: [], unfinished: source, ready: false })
+  await setImmediate()
+  assert.equal(calls, 1)
+  assert.deepEqual(events.map(event => event.type), ['stopped', 'done'])
+})
+
+test('a failed transcription breaks a continuation without losing the rest of the talk', async t => {
+  const opening = 'We are discussing the county.'
+  const fragment = 'The paper reported'
+  const parts = [opening, fragment, '', 'There are 30 districts.']
+  const calls = []
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, previous) => {
+      calls.push({ current, previous })
+      if (current === opening) return { claims: [], unfinished: '' }
+      if (current === fragment) return { claims: [], unfinished: current }
+      return selected(current)
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let count = 0; count < 4; count++) {
+    speak(9, 25)
+    await setImmediate()
+  }
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls.at(-1), {
+    previous: opening + '\n' + fragment + ' [missing audio]', current: 'There are 30 districts.'
+  })
+  assert.deepEqual(checks, ['There are 30 districts.'])
+})
+
 test('a late percentage and scope reach one check, even after the first transcription finishes', async t => {
   const opening = 'The local party won.'
   const qualifier = 'Eighty percent in every district.'
@@ -111,12 +264,12 @@ test('only the unfinished thought continues across a longer pause', async t => {
   assert.deepEqual(events.filter(e => e.type === 'claim').map(e => e.excerpt), [complete, tail + ' ' + ending])
 })
 
-test('an unfinished phrase expires and is never researched alone', async t => {
+test('the selector can drop an unfinished thought when the subject changes', async t => {
   const parts = ['Attendance grew by', 'The region has 15 towns.']
   const checked = []
   const session = liveSession({
     transcribe: async () => parts.shift(),
-    select: async current => parts.length ? { claims: [], unfinished: current } : selected(current),
+    select: async current => parts.length ? { claims: [], unfinished: current } : selected('The region has 15 towns.'),
     verify: async claim => { checked.push(claim); return evidence }
   }, () => {})
   t.after(() => session.close())
