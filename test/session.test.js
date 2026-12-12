@@ -50,11 +50,13 @@ test('duplicate detection preserves numeric corrections and ignores word hyphena
   const fee = amount => 'The fee was ' + amount + '.'
   const { checked } = await playTurns(t, [
     ...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.', 'The 10-year rate rose.', 'The 10 year rate rose.',
-    '气温是5°C。', '气温是-5°C。'
+    '气温是5°C。', '气温是-5°C。', 'Bandwidth is 100Mbps.', 'Bandwidth is 100 MBps.',
+    'COVID-19 cases fell.', 'COVID 19 cases fell.'
   ])
   assert.deepEqual(checked, [
     ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰', '3–5%', '.5%', '5%'].map(fee),
-    'State-owned firms grew.', 'The 10-year rate rose.', '气温是5°C。', '气温是-5°C。'
+    'State-owned firms grew.', 'The 10-year rate rose.', '气温是5°C。', '气温是-5°C。',
+    'Bandwidth is 100Mbps.', 'Bandwidth is 100 MBps.', 'COVID-19 cases fell.'
   ])
 })
 
@@ -143,6 +145,13 @@ test('a partial number cannot release the turn before the next words arrive', as
   speak(9, 25)
   await setImmediate()
   assert.deepEqual(calls, ['Fares rose by 15%.', 'Fares rose by 15%. In 2024.'])
+})
+
+test('a quote cannot remove the percentage, comparison or negation from a statement', async t => {
+  const { checked } = await playTurns(t, ['By 5%.', 'By 5 %.', '>5.', 'It was illegal.'], {
+    select: text => selected(text.includes('legal') ? 'legal.' : text.startsWith('>') ? '5.' : 'By 5')
+  })
+  assert.deepEqual(checked, [])
 })
 
 test('an unavailable card remains a follow-up target and a spoken retry can succeed', async t => {

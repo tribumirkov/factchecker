@@ -159,4 +159,7 @@ test('only a failed card ID can be retried, and its original research assertion 
   answers.push({ ...retry, excerpt: correction, claim: 'Fares rose by 15% in 2024.' })
   assert.deepEqual(await provider.select(correction, original, undefined, issued),
     { ready: false, unfinished: '', claims: [] })
+  answers.push({ ...retry, excerpt: correction, claim: original, retry: false })
+  assert.deepEqual(await provider.select(correction, original, undefined, issued),
+    { ready: false, unfinished: '', claims: [] })
 })

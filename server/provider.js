@@ -20,7 +20,8 @@ Skip repetitions and paraphrases of pending and completed checks. Set retry fals
 Only when the speaker repeats the exact excerpt of a retryable card, set followUpTo to that
 card's id and retry true. Return the new verbatim excerpt and the original full assertion.
 A repeated fragment matching a retryable excerpt is complete if the same subject is clear.
-If the speaker changes any detail instead, set retry false and use the new meaning.
+If the speaker changes any detail instead, set retry false and use the new meaning. For
+example, adding a year or a percentage to a failed card is a new check, even on a fragment.
 Never retry an unrelated or ambiguous fragment.
 
 If current materially qualifies or corrects an issued assertion, create ONE new claim with
@@ -52,7 +53,8 @@ For example, "The newspaper reported yesterday." alone must go in unfinished.
 For attributed claims keep the source, stated date and substance together in claim.
 For a follow-up, quote only the new words in excerpt. Apply the correction to the full report
 in claim, carrying forward the unchanged details. For example, after "AP reported yesterday
-that wages rose 5%", "It was Reuters, not AP" updates the source and keeps the date and figure.
+that wages rose 5%", "It was Reuters, not AP" becomes "Reuters reported yesterday that wages
+rose 5%". Keep the original date wording, including relative dates such as "yesterday".
 For an independent report in current, start the excerpt at the source's name and include
 the date if stated and what was reported, even without "that" or across punctuation.
 Example input: "The newspaper reported yesterday wages rose 5% in 2024."
@@ -183,6 +185,7 @@ export function openAIProvider(apiKey) {
         if (followUpTo !== '' && !parent) continue
         if (typeof retry !== 'boolean') continue
         if (retry && (!parent?.retryable || !sameWords(excerpt, parent.excerpt))) continue
+        if (!retry && parent && sameWords(claim, parent.claim)) continue
         // Reuse the exact assertion for a retry, even when the model paraphrased it.
         accepted.push({ excerpt, claim: retry ? parent.claim : claim, followUpTo: retry ? '' : followUpTo })
         if (accepted.length === 3) break
@@ -210,7 +213,7 @@ export function openAIProvider(apiKey) {
 }
 
 function sameWords(left, right) {
-  const normalize = text => text.trim().normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').replace(/[.。]$/, '')
+  const normalize = text => text.trim().normalize('NFKC').replace(/\s+/g, ' ').replace(/[.。]$/, '')
   return typeof right === 'string' && normalize(left) === normalize(right)
 }
 

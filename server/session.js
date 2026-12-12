@@ -10,18 +10,25 @@ const maxClaims = 300
 
 function claimKey(claim) {
   // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
-  return claim.normalize('NFKC').toLowerCase()
+  const tokens = claim.normalize('NFKC')
     .replace(/[−–—‐‑]/gu, '-')
     .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})/gu, ' ')
-    .match(/[\p{L}\p{M}]+|[.,٫]?\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
+    .replace(/\b([A-Z]{2,})-(?=\p{N})/gu, '$1 ')
+    .match(/[\p{L}\p{M}]+|[.,٫]?\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)
+  // Units following a quantity can be case-sensitive, for example Mbps and MBps.
+  return tokens?.map((token, i) => i && /\p{N}$/u.test(tokens[i - 1]) ? token : token.toLowerCase()).join(' ')
 }
 
+const words = new Intl.Segmenter(undefined, { granularity: 'word' })
+
 function inSpeechOrder(text, claims) {
-  // An excerpt like “5%” must not start inside “15%”, “2.5%” or “1,005%”.
-  const insideNumber = new Set()
-  const numbers = /[+−-]?[.,٫]?\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*/gu
+  if (!claims.length) return []
+  // Never start or end inside a word or quantity, including its sign and percentage.
+  const boundaries = new Set([text.length])
+  for (const { index } of words.segment(text)) boundaries.add(index)
+  const numbers = /(?:[+−<>≤≥=\p{Sc}-]{1,3}\s*)?[.,٫]?\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*(?:\s*[%‰٪])?/gu
   for (const { 0: number, index } of text.matchAll(numbers)) {
-    for (let i = 1; i < number.length; i++) insideNumber.add(index + i)
+    for (let i = 1; i < number.length; i++) boundaries.delete(index + i)
   }
   // At most three claims. Try each order, placing each quote at its first free occurrence.
   // Prefer the selector's order on ties, but keep the largest set of non-overlapping quotes.
@@ -30,7 +37,7 @@ function inSpeechOrder(text, claims) {
     for (const claim of remaining) {
       const { excerpt } = claim
       let start = text.indexOf(excerpt, cursor)
-      while (start >= 0 && (insideNumber.has(start) || insideNumber.has(start + excerpt.length))) {
+      while (start >= 0 && (!boundaries.has(start) || !boundaries.has(start + excerpt.length))) {
         start = text.indexOf(excerpt, start + 1)
       }
       if (start < 0) continue
