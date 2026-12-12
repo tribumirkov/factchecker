@@ -11,30 +11,36 @@ const maxClaims = 300
 function claimKey(claim) {
   // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
   return claim.normalize('NFKC').toLowerCase()
-    .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})|(?<=\p{L})-(?=\p{N})/gu, ' ')
-    .replaceAll('−', '-')
-    .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
+    .replace(/[−–—‐‑]/gu, '-')
+    .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})/gu, ' ')
+    .match(/[\p{L}\p{M}]+|[.,٫]?\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
 }
 
 function inSpeechOrder(text, claims) {
   // An excerpt like “5%” must not start inside “15%”, “2.5%” or “1,005%”.
   const insideNumber = new Set()
-  for (const { 0: number, index } of text.matchAll(/\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*/gu)) {
+  const numbers = /[+−-]?[.,٫]?\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*/gu
+  for (const { 0: number, index } of text.matchAll(numbers)) {
     for (let i = 1; i < number.length; i++) insideNumber.add(index + i)
   }
-  // Reserve longer quotes first so a short correction cannot borrow another claim's timestamp.
-  const spans = []
-  for (const claim of claims.toSorted((a, b) => b.excerpt.length - a.excerpt.length)) {
-    const { excerpt } = claim
-    for (let start = text.indexOf(excerpt); start >= 0; start = text.indexOf(excerpt, start + 1)) {
-      const end = start + excerpt.length
-      if (insideNumber.has(start) || insideNumber.has(end)) continue
-      if (spans.some(span => start < span.end && end > span.start)) continue
-      spans.push({ claim, start, end })
-      break
+  // At most three claims. Try each order, placing each quote at its first free occurrence.
+  // Prefer the selector's order on ties, but keep the largest set of non-overlapping quotes.
+  function place(remaining, cursor) {
+    let best = []
+    for (const claim of remaining) {
+      const { excerpt } = claim
+      let start = text.indexOf(excerpt, cursor)
+      while (start >= 0 && (insideNumber.has(start) || insideNumber.has(start + excerpt.length))) {
+        start = text.indexOf(excerpt, start + 1)
+      }
+      if (start < 0) continue
+      const rest = place(remaining.filter(other => other !== claim), start + excerpt.length)
+      if (rest.length + 1 > best.length) best = [{ claim, start }, ...rest]
+      if (best.length === remaining.length) break
     }
+    return best
   }
-  return spans.sort((a, b) => a.start - b.start)
+  return place(claims.slice(0, 3), 0)
 }
 
 export function liveSession(provider, send, debit) {
@@ -172,8 +178,10 @@ export function liveSession(provider, send, debit) {
       if (draft) draft.selecting = true
       const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
         seen.has(key) ? { id, claim } : { id, claim, excerpt, retryable: true })
-      const selection = await provider.select(current, previous,
+      const { claims, ready, unfinished: tail } = await provider.select(current, previous,
         AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
+      const spans = inSpeechOrder(current.slice(0, current.length - tail.length), claims)
+      const selection = { spans, unfinished: tail, ready: ready && spans.length > 0 && spans.length === claims.length }
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
@@ -184,8 +192,7 @@ export function liveSession(provider, send, debit) {
     if (gap) issued.clear()
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     const split = current.length - (selection?.unfinished.length ?? 0)
-    const complete = current.slice(0, split)
-    const transcript = complete.trimEnd()
+    const transcript = current.slice(0, split).trimEnd()
     if (transcript) previous = previous ? previous + '\n' + transcript : transcript
     unfinished = undefined
     if (!selection) return
@@ -200,7 +207,7 @@ export function liveSession(provider, send, debit) {
     }
 
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    for (const { claim, start } of inSpeechOrder(complete, selection.claims)) {
+    for (const { claim, start } of selection.spans) {
       if (capture.signal.aborted) break
       check(claim, heardAt(start))
     }

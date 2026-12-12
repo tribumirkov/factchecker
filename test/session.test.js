@@ -46,13 +46,15 @@ async function playTurns(t, parts, { select = selected, verify = () => evidence 
 }
 
 test('duplicate detection preserves numeric corrections and ignores word hyphenation', async t => {
-  const amounts = ['$5', '€5', '€ 5', '<5%', '>5%', '> 5 %', '−5%', '-5%', '+5%', '5‰']
+  const amounts = ['$5', '€5', '€ 5', '<5%', '>5%', '> 5 %', '−5%', '-5%', '+5%', '5‰', '3–5%', '3-5%', '.5%', '5%']
   const fee = amount => 'The fee was ' + amount + '.'
   const { checked } = await playTurns(t, [
-    ...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.', 'The 10-year rate rose.', 'The 10 year rate rose.'
+    ...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.', 'The 10-year rate rose.', 'The 10 year rate rose.',
+    '气温是5°C。', '气温是-5°C。'
   ])
   assert.deepEqual(checked, [
-    ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰'].map(fee), 'State-owned firms grew.', 'The 10-year rate rose.'
+    ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰', '3–5%', '.5%', '5%'].map(fee),
+    'State-owned firms grew.', 'The 10-year rate rose.', '气温是5°C。', '气温是-5°C。'
   ])
 })
 
@@ -80,7 +82,7 @@ test('a successful retry of a failed follow-up still displays the full assertion
 
 test('a short correction uses its own occurrence after a similar figure in another clip', async t => {
   const first = 'Fares rose.'
-  const turnout = 'What about 2.5% or 1,005%? Turnout fell by 15%.'
+  const turnout = 'What about 2.5%, 1,005%, .5% or -5%? Turnout fell by 15%.'
   const schools = 'Two schools opened'
   const clips = [first, turnout, schools, 'And the fare hike? 5%.']
   const events = []
@@ -111,6 +113,36 @@ test('an accepted excerpt may include the space before an unfinished suffix', as
     select: () => ({ unfinished: 'Costs fell by', claims: [{ excerpt: 'Fares rose. ', claim: 'Fares rose.' }] })
   })
   assert.deepEqual(checked, ['Fares rose.'])
+})
+
+test('a later longer quote cannot displace an earlier independent assertion', async t => {
+  const { checked } = await playTurns(t, ['GDP rose 5% year-over-year. Fares? 5% year-over-year.'], {
+    select: () => ({ unfinished: '', claims: [
+      { excerpt: '5% year-over-year', claim: 'Fares rose 5% year-over-year.' },
+      { excerpt: 'GDP rose 5%', claim: 'GDP rose 5%.' }
+    ] })
+  })
+  assert.deepEqual(checked, ['GDP rose 5%.', 'Fares rose 5% year-over-year.'])
+})
+
+test('a partial number cannot release the turn before the next words arrive', async t => {
+  const parts = ['Fares rose by 15%.', 'In 2024.']
+  const calls = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async text => {
+      calls.push(text)
+      return { ...selected('5%'), ready: true }
+    },
+    verify: async () => evidence
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(9, 7)
+  await setImmediate()
+  speak(9, 25)
+  await setImmediate()
+  assert.deepEqual(calls, ['Fares rose by 15%.', 'Fares rose by 15%. In 2024.'])
 })
 
 test('an unavailable card remains a follow-up target and a spoken retry can succeed', async t => {

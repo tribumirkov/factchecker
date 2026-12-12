@@ -124,6 +124,7 @@ test('a follow-up needs a real earlier card and an exact new excerpt', async t =
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body)
     assert.deepEqual(JSON.parse(request.input), { current, previous, issued })
+    assert.deepEqual(request.text.format.schema.properties.claims.items.properties.retry.enum, [false])
     assert.equal(request.store, false)
     const text = JSON.stringify({ ready: true, unfinished: '', claims: answers.shift().map(item => ({ retry: false, ...item })) })
     return Response.json({
@@ -139,10 +140,12 @@ test('a follow-up needs a real earlier card and an exact new excerpt', async t =
 test('only a failed card ID can be retried, and its original research assertion survives paraphrasing', async t => {
   const excerpt = 'By 12% in 2024.'
   const original = 'Fares rose by 12% in 2024.'
-  const issued = [{ id: '1', claim: 'Fares rose.' }, { id: '2', claim: original, retryable: true }]
+  const issued = [{ id: '1', claim: 'Fares rose.' }, { id: '2', claim: original, excerpt, retryable: true }]
   const retry = { excerpt, claim: 'In 2024, fares rose 12%.', followUpTo: '2', retry: true }
   const answers = [retry, { ...retry, followUpTo: '1' }, { ...retry, followUpTo: '9' }, { ...retry, followUpTo: '' }]
-  t.mock.method(globalThis, 'fetch', async () => {
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    assert.deepEqual(request.text.format.schema.properties.claims.items.properties.retry.enum, [false, true])
     const text = JSON.stringify({ ready: true, unfinished: '', claims: [answers.shift()] })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
@@ -152,4 +155,8 @@ test('only a failed card ID can be retried, and its original research assertion 
   const select = () => provider.select(excerpt, original, undefined, issued)
   assert.deepEqual((await select()).claims, [{ excerpt, claim: original, followUpTo: '' }])
   while (answers.length) assert.deepEqual(await select(), { ready: false, unfinished: '', claims: [] })
+  const correction = 'No, by 15% in 2024.'
+  answers.push({ ...retry, excerpt: correction, claim: 'Fares rose by 15% in 2024.' })
+  assert.deepEqual(await provider.select(correction, original, undefined, issued),
+    { ready: false, unfinished: '', claims: [] })
 })
