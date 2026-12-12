@@ -176,6 +176,31 @@ test('a failed transcription breaks a continuation without losing the rest of th
   assert.deepEqual(checks, ['There are 30 districts.'])
 })
 
+test('a clip limit keeps the pause cue for the next turn, while Stop finishes the claim', async t => {
+  const parts = ['The party', 'won', '80%...', 'of votes in one district.']
+  const calls = []
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, _previous, _signal, { preservePause }) => {
+      calls.push({ current, preservePause })
+      if (preservePause) return { claims: [], unfinished: current, ready: false }
+      return selected(current)
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  assert.deepEqual(calls, [{ current: 'The party won 80%...', preservePause: true }])
+  assert.deepEqual(checks, [])
+  speak(10, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(checks, ['The party won 80%... of votes in one district.'])
+})
+
 test('a late percentage and scope reach one check, even after the first transcription finishes', async t => {
   const opening = 'The local party won.'
   const qualifier = 'Eighty percent in every district.'

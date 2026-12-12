@@ -90,7 +90,10 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const complete = 'I heard lakes can sometimes look pink in Australia'
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
   const fragment = 'I heard it can sometimes'
-  const decimals = ['One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…']
+  const expressions = [
+    'One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…',
+    '2 = 1 + 1/2 + 1/4 + …', 'The sequence starts 1, 2, 3...'
+  ]
   const percentage = 'The tax rate rose by 5%'
   const date = 'The law passed in 2024'
   const cases = [
@@ -101,8 +104,9 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
     { current: fragment, ending: '...', claims: [], unfinished: fragment },
     { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' },
     { current: percentage, ending: '...', claims: [{ excerpt: percentage, claim: percentage }], unfinished: '' },
+    { current: percentage + '...', ending: '', claims: [], unfinished: percentage + '...', preservePause: true },
     { current: date, ending: ' …', claims: [{ excerpt: date, claim: date }], unfinished: '' },
-    ...decimals.map(current => ({
+    ...expressions.map(current => ({
       current, ending: '', claims: [{ excerpt: current, claim: current }], unfinished: ''
     }))
   ]
@@ -120,8 +124,8 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  for (const { current, ending, claims, unfinished, ready = false } of cases) {
-    const result = await provider.select(current + ending, '')
+  for (const { current, ending, claims, unfinished, ready = false, preservePause } of cases) {
+    const result = await provider.select(current + ending, '', undefined, { preservePause })
     assert.deepEqual(result.claims, claims)
     assert.equal(result.unfinished, unfinished ? unfinished + ending : '')
     assert.equal(result.ready, ready)

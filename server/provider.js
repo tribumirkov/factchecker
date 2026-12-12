@@ -145,14 +145,14 @@ export function openAIProvider(apiKey) {
       return response.text.trim().slice(0, 3500)
     },
 
-    async select(transcript, previous, signal) {
-      // Hide a trailing pause from the selector unless it could mark a repeating decimal.
-      // In either case leave time for a continuation before starting research.
+    async select(transcript, previous, signal, { preservePause = false } = {}) {
+      // A clip limit can interrupt speech. Keep its continuation cue, and always
+      // preserve mathematical notation such as repeating decimals and series.
       const ellipsis = /(?:\.{3,}|…+)$/u.exec(transcript)
       const words = ellipsis ? transcript.slice(0, ellipsis.index).trimEnd() : transcript
-      const fractionalDigits = /[.,٫]\p{Nd}[\p{Nd}\p{Zs}'’_]*$/u
-      const current = fractionalDigits.test(words) ? transcript : words
-      if (!current) return { claims: [], unfinished: '', ready: false }
+      const prose = /[\p{L}\p{M}%％]$|\p{L}\s+\p{Nd}+$/u.test(words)
+      const current = !preservePause && prose ? words : transcript
+      if (!words) return { claims: [], unfinished: '', ready: false }
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
         instructions: selector,
