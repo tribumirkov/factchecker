@@ -1,5 +1,6 @@
 export const sampleRate = 24000
-export const frameSamples = sampleRate / 10
+export const frameMs = 100
+export const frameSamples = sampleRate * frameMs / 1000
 export const frameBytes = frameSamples * 2
 
 const maxFrames = 80
@@ -14,8 +15,10 @@ export class SpeechBuffer {
   #start = 0
   #framesSeen = 0
 
+  get active() { return this.#frames.length > 0 }
+
   push(frame) {
-    const atMs = this.#framesSeen++ * 100
+    const atMs = this.#framesSeen++ * frameMs
     let energy = 0
     for (let index = 0; index < frame.length; index += 2) {
       const sample = frame.readInt16LE(index) / 32768
@@ -39,9 +42,16 @@ export class SpeechBuffer {
     this.#quiet = voiced ? 0 : this.#quiet + 1
     if (this.#quiet < quietFrames && this.#frames.length < maxFrames) return
 
-    const segment = this.#voiced >= 3
-      ? { atMs: this.#start, durationMs: this.#frames.length * 100, wav: encodeWav(this.#frames) }
-      : undefined
+    return this.finish()
+  }
+
+  finish() {
+    const segment = this.#voiced >= 3 ? {
+      atMs: this.#start,
+      endMs: (this.#framesSeen - this.#quiet) * frameMs,
+      durationMs: this.#frames.length * frameMs,
+      wav: encodeWav(this.#frames)
+    } : undefined
     this.clear()
     return segment
   }

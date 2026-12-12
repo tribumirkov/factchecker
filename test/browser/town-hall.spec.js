@@ -111,6 +111,23 @@ test('sends synthetic mic audio through the worklet and releases the track on St
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
 })
 
+test('Stop before a pause releases the microphone and still checks the final speech', async ({ page }) => {
+  await syntheticMic(page)
+  let frames = 0
+  page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+    if (typeof payload !== 'string') frames++
+  }))
+  await page.goto('http://127.0.0.1:4175/')
+  await page.getByRole('button', { name: 'Start listening' }).click()
+  await expect.poll(() => frames).toBeGreaterThanOrEqual(6)
+  await expect(page.locator('.card')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Stop listening' }).click()
+  expect(await page.evaluate(() => window.testMicTrack.readyState)).toBe('ended')
+  await expect(page.locator('#session-status')).toHaveText('Finishing checks')
+  await expect(page.locator('.card')).toContainText('Supported')
+  await expect(page.locator('#session-status')).toHaveText('Session ended')
+})
+
 async function signIn(page, request, email) {
   await page.getByRole('button', { name: 'Continue with email' }).click()
   await page.getByLabel('Email address').fill(email)

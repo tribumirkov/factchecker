@@ -65,7 +65,7 @@ function render() {
     connecting: 'Starting…',
     live: 'Listening for claims',
     sample: 'Town hall sample',
-    review: 'No claims captured'
+    review: finished ? 'No claims captured' : 'Finishing checks'
   }[mode]
   byId('empty-copy').textContent = {
     idle: login ? 'Sign in to check a public talk as it happens and keep the evidence in your history.'
@@ -73,7 +73,8 @@ function render() {
     connecting: 'Allow microphone access when your browser asks.',
     live: 'Checkable statements will appear here as the speaker talks.',
     sample: 'Watch checks appear from a sample public talk.',
-    review: 'You can start another session at any time.'
+    review: finished ? 'You can start another session at any time.'
+      : 'The microphone is off. We’re checking the last words we heard.'
   }[mode]
   let note = ''
   if (mode === 'live') note = 'Microphone on · Keep this screen open.'
@@ -82,7 +83,7 @@ function render() {
     note = 'Audio goes to OpenAI for transcription.' + (signedIn ? ' Checked excerpts and results are saved in History.' : '')
   } else if (mode === 'idle') {
     note = originSupportsMic ? 'Live listening is unavailable. Try the sample below.' : 'Open the secure site to use the microphone.'
-  } else if (mode === 'review' && signedIn && !fromSample) {
+  } else if (mode === 'review' && finished && signedIn && !fromSample) {
     note = 'Clearing this view keeps completed checks in History.'
   } else if (mode === 'sample') note = 'Sample only · Microphone off'
   byId('footnote').textContent = note

@@ -1,7 +1,11 @@
-import { SpeechBuffer, frameBytes } from './audio.js'
+import { SpeechBuffer, frameBytes, frameMs } from './audio.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
+const pauseMs = 2500
+const continuationMs = 6000
+const contextMs = 18000
+const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
@@ -10,41 +14,55 @@ export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
-  const segments = []
+  const turns = []
   const seen = new Set()
+  let pending = []
+  let waiting = 0
   let handling = false
   let stopped = false
+  let done = false
   let inFlight = 0
   let claimNumber = 0
   let previous = ''
-  let previousAt = 0
+  let previousEnd = 0
+  let unfinished
   let contextExpiry
   let receivedFrames = 0
   let audioStartedAt
 
   const captureExpiry = setTimeout(() => {
     send({ type: 'notice', message: 'This listening session reached its time limit.' })
-    stop()
+    discard()
   }, 60 * 60 * 1000)
 
   function clearContext() {
     clearTimeout(contextExpiry)
     previous = ''
+    unfinished = undefined
   }
 
   function doneWhenSettled() {
-    if (stopped && inFlight === 0) send({ type: 'done' })
+    if (!done && stopped && !handling && inFlight === 0) {
+      done = true
+      send({ type: 'done' })
+    }
   }
 
-  function stop() {
+  function endCapture() {
     if (stopped) return
     stopped = true
     clearTimeout(captureExpiry)
+    send({ type: 'stopped' })
+  }
+
+  // A disconnect or limit must never start new paid work.
+  function discard() {
+    endCapture()
     clearContext()
     speech.clear()
     capture.abort()
-    segments.length = 0
-    send({ type: 'stopped' })
+    turns.length = 0
+    pending = []
     doneWhenSettled()
   }
 
@@ -56,14 +74,14 @@ export function liveSession(provider, send, debit) {
     } catch {
       send({ type: 'notice', message: 'Couldn’t start a check right now. Please try again later.' })
     }
-    stop()
+    discard()
     return false
   }
 
   function check({ claim, excerpt }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
-      stop()
+      discard()
       return
     }
 
@@ -102,40 +120,106 @@ export function liveSession(provider, send, debit) {
       })
   }
 
+  async function selectTurn(turn) {
+    const texts = await Promise.all(turn.map(part => part.transcript))
+    if (capture.signal.aborted) return
+    if (texts.some(text => !text)) {
+      // A missing span could change the meaning of either side of the gap.
+      clearContext()
+      return
+    }
+
+    const gap = turn[0].atMs - previousEnd
+    const parts = texts.map((text, index) => ({ text, atMs: turn[index].atMs }))
+    if (unfinished && gap <= continuationMs) parts.unshift(unfinished)
+    // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
+    // so the selector can hear a continuation. Preserve initials like U.S. and questions.
+    for (const part of parts.slice(0, -1)) {
+      part.text = part.text.replace(/([\p{L}\p{N}]{2,})[.。]$/u, '$1')
+    }
+    const current = parts.map(part => part.text).join(' ')
+    const context = gap < contextMs ? previous : ''
+    const selection = await provider.select(current, context,
+      AbortSignal.any([capture.signal, AbortSignal.timeout(8000)]))
+    if (capture.signal.aborted) return
+
+    // A turn may contain several separate claims. Date each at its first spoken part.
+    function heardAt(index) {
+      for (const part of parts) {
+        if (index < part.text.length) return part.atMs
+        index -= part.text.length + 1
+      }
+      return turn[0].atMs
+    }
+
+    const split = current.length - selection.unfinished.length
+    clearContext()
+    previous = current.slice(0, split).trimEnd()
+    previousEnd = turn.at(-1).endMs
+    if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
+    contextExpiry = setTimeout(clearContext, contextMs)
+    for (const claim of selection.claims) {
+      if (capture.signal.aborted) break
+      check(claim, heardAt(current.indexOf(claim.excerpt)))
+    }
+  }
+
   async function drain() {
     if (handling) return
     handling = true
     try {
-      while (!stopped && segments.length) {
-        const { transcript, atMs } = segments[0]
-        const text = await transcript
-        if (stopped) break
-        if (!text) {
+      while (turns.length && !capture.signal.aborted) {
+        const turn = turns.shift()
+        try {
+          await selectTurn(turn)
+        } catch {
+          if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
           clearContext()
-        } else {
-          try {
-            const context = atMs - previousAt < 18000 ? previous : ''
-            const claims = await provider.select(text, context,
-              AbortSignal.any([capture.signal, AbortSignal.timeout(8000)]))
-            if (stopped) break
-            previous = text
-            previousAt = atMs
-            clearTimeout(contextExpiry)
-            contextExpiry = setTimeout(clearContext, 18000)
-            for (const claim of claims) {
-              if (stopped) break
-              check(claim, atMs)
-            }
-          } catch {
-            if (!stopped) send({ type: 'notice', message: 'A speech segment could not be checked.' })
-            clearContext()
-          }
         }
-        segments.shift()
+        waiting -= turn.length
       }
     } finally {
       handling = false
+      if (stopped) clearContext()
+      doneWhenSettled()
     }
+  }
+
+  function flush() {
+    if (!pending.length) return
+    turns.push(pending)
+    pending = []
+    void drain()
+  }
+
+  function transcribe(segment) {
+    if (waiting >= maxTranscriptsWaiting) {
+      send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
+      flush()
+      return
+    }
+    if (!hasAllowance('audio', segment.durationMs)) return
+
+    const transcript = provider.transcribe(segment.wav,
+      AbortSignal.any([capture.signal, AbortSignal.timeout(transcriptionTimeout)]))
+      .catch(() => {
+        if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be transcribed.' })
+        return ''
+      })
+    waiting++
+    pending.push({ transcript, atMs: segment.atMs, endMs: segment.endMs })
+    // Bound latency for continuous speakers and let the selector carry an unfinished tail.
+    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) flush()
+  }
+
+  function stop() {
+    if (stopped) return
+    endCapture()
+    const last = speech.finish()
+    if (last) transcribe(last)
+    flush()
+    if (!handling) clearContext()
+    doneWhenSettled()
   }
 
   return {
@@ -143,33 +227,21 @@ export function liveSession(provider, send, debit) {
       if (stopped || frame.length !== frameBytes) return
       const now = performance.now()
       audioStartedAt ??= now
-      receivedFrames++
-      if (receivedFrames * 100 > now - audioStartedAt + 3000) {
+      const elapsed = ++receivedFrames * frameMs
+      if (elapsed > now - audioStartedAt + 3000) {
         send({ type: 'notice', message: 'Audio stopped because it arrived too far ahead of real time.' })
-        stop()
+        discard()
         return
       }
       const segment = speech.push(frame)
-      if (!segment) return
-      if (segments.length >= maxTranscriptsWaiting) {
-        send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
-        return
-      }
-      if (!hasAllowance('audio', segment.durationMs)) return
-
-      const transcript = provider.transcribe(segment.wav,
-        AbortSignal.any([capture.signal, AbortSignal.timeout(transcriptionTimeout)]))
-        .catch(() => {
-          if (!stopped) send({ type: 'notice', message: 'A speech segment could not be transcribed.' })
-          return ''
-        })
-      segments.push({ transcript, atMs: segment.atMs })
-      void drain()
+      if (segment) transcribe(segment)
+      // Use audio time, independent of how fast the transcription service responds.
+      if (pending.length && !speech.active && elapsed - pending.at(-1).endMs >= pauseMs) flush()
     },
     stop,
     close() {
       research.abort()
-      stop()
+      discard()
       seen.clear()
     }
   }

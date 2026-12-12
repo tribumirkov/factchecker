@@ -15,7 +15,7 @@ const provider = {
   },
 
   async select(text) {
-    return [{ claim: text, excerpt: text }]
+    return { claims: [{ claim: text, excerpt: text }], unfinished: '' }
   },
 
   async verify(_claim, signal) {
