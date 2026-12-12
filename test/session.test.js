@@ -190,7 +190,7 @@ for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconne
       select: async (text, _previous, _signal, { atLimit }) => {
         calls.push(text)
         const excerpt = text === opening && hesitations.includes(ending) ? 'The party won 80%' : text
-        return { ...selected(excerpt), ready: false, paused: atLimit && excerpt !== text }
+        return { claims: [{ excerpt, claim: excerpt, paused: atLimit && excerpt !== text }], ready: false, unfinished: '' }
       },
       verify: async claim => { checks.push(claim); return evidence }
     }, () => {})
@@ -223,7 +223,9 @@ for (const name of ['Donald', 'McDonald']) {
     const cards = []
     const session = liveSession({
       transcribe: async () => parts.shift(),
-      select: async () => ({ ...selected('Donald won 80%'), paused: true }),
+      select: async () => ({
+        claims: [{ excerpt: 'Donald won 80%', claim: 'Donald won 80%', occurrence: 2, paused: true }], unfinished: ''
+      }),
       verify: async () => evidence
     }, event => { if (event.type === 'claim') cards.push(event) })
     t.after(() => session.close())
@@ -245,8 +247,8 @@ for (const prefix of ['', 'Mc']) {
     const session = liveSession({
       transcribe: async () => parts.shift(),
       select: async () => ({
-        claims: ['Donald won gold.', 'Donald won silver.'].map(claim => ({ excerpt, claim })),
-        unfinished: '', paused: false, ready: false
+        claims: ['Donald won gold.', 'Donald won silver.'].map(claim => ({ excerpt, claim, occurrence: 1, paused: false })),
+        unfinished: '', ready: false
       }),
       verify: async () => evidence
     }, event => { if (event.type === 'claim') cards.push(event) })
@@ -275,8 +277,8 @@ for (const [opening, excerpts, carry] of [
         calls.push(text)
         if (calls.length > 1) return selected(text)
         return {
-          claims: excerpts.map((excerpt, i) => ({ excerpt, claim: 'Check ' + i })),
-          ready: false, paused: true, unfinished: ''
+          claims: excerpts.map((excerpt, i) => ({ excerpt, claim: 'Check ' + i, paused: i === excerpts.length - 1 })),
+          ready: false, unfinished: ''
         }
       },
       verify: async claim => { checks.push(claim); return evidence }
@@ -293,6 +295,79 @@ for (const [opening, excerpts, carry] of [
   })
 }
 
+for (const { parts, claims, held, released, times } of [
+  {
+    parts: ['Rome: It grew 5%...', 'Next, Paris:', 'It grew 5%...'],
+    claims: [
+      { excerpt: 'It grew 5%', occurrence: 1, claim: 'Rome grew 5%.', paused: true },
+      { excerpt: 'It grew 5%', occurrence: 2, claim: 'Paris grew 5%.', paused: true }
+    ],
+    held: 'It grew 5%...', released: 1, times: [0, 2400]
+  },
+  {
+    parts: ['Imports and exports rose 5%?', 'Yes,', 'Imports and exports rose 5%...'],
+    claims: [
+      { excerpt: 'Imports and exports rose 5%', occurrence: 2, claim: 'Imports rose 5%.', paused: false },
+      { excerpt: 'exports rose 5%', occurrence: 2, claim: 'Exports rose 5%.', paused: true }
+    ],
+    held: 'Imports and exports rose 5%...', released: 0, times: [2400, 2400]
+  },
+  {
+    parts: ['Paris,', 'which is in France,', 'grew 5%...'],
+    claims: [
+      { excerpt: 'Paris, which is in France, grew 5%', claim: 'Paris grew 5%.', paused: true },
+      { excerpt: 'which is in France', claim: 'Paris is in France.', paused: false }
+    ],
+    held: 'Paris, which is in France, grew 5%...', released: 0, times: [0, 1200]
+  },
+  {
+    parts: ['Thank', 'you.', 'Sales grew 5%, ...'],
+    claims: [{ excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.' }],
+    held: 'Sales grew 5%, ...', released: 0, times: [2400]
+  }
+]) {
+  test('qualifying ' + held + ' preserves the original clip positions', async t => {
+    const cards = []
+    const calls = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async text => {
+        calls.push(text)
+        if (calls.length === 1) return { claims, unfinished: '', ready: false }
+        return { claims: claims.slice(released).map(({ excerpt, claim }) => ({ excerpt, claim: claim + ' In 2021.' })), unfinished: '' }
+      },
+      verify: async () => evidence
+    }, event => { if (event.type === 'claim') cards.push(event) })
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    for (let clip = 0; clip < 3; clip++) speak(5, 7)
+    await setImmediate()
+    assert.equal(cards.length, released)
+    parts.push('in 2021.')
+    speak(10, 0)
+    session.stop()
+    await setImmediate()
+    assert.equal(calls.at(-1), held + ' in 2021.')
+    assert.deepEqual(cards.map(card => card.atMs), times)
+  })
+}
+
+test('a later question cannot displace an attribution with an attached conjunction', async t => {
+  const excerpt = 'رويترز أعلنت أمس عن 30 حالة...'
+  const parts = ['و' + excerpt, 'لكن هل', excerpt]
+  const times = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => ({ claims: [{ excerpt, claim: excerpt, occurrence: 1, paused: false }], unfinished: '' }),
+    verify: async () => evidence
+  }, event => { if (event.type === 'claim') times.push(event.atMs) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  assert.deepEqual(times, [0])
+})
+
 test('overlapping excerpts retain their timestamp before a separate trailing thought', async t => {
   const sentence = 'Bananas, which are berries, grow on herbs.'
   const parts = [sentence + ' As for', 'other fruits,', 'I wonder which are berries...']
@@ -300,8 +375,8 @@ test('overlapping excerpts retain their timestamp before a separate trailing tho
   const session = liveSession({
     transcribe: async () => parts.shift(),
     select: async () => ({
-      claims: [sentence, 'which are berries'].map(excerpt => ({ excerpt, claim: excerpt })),
-      unfinished: '', paused: false, ready: false
+      claims: [sentence, 'which are berries'].map(excerpt => ({ excerpt, claim: excerpt, occurrence: 1, paused: false })),
+      unfinished: '', ready: false
     }),
     verify: async () => evidence
   }, event => { if (event.type === 'claim') cards.push(event) })

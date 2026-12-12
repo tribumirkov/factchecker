@@ -1,5 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
-import { endsInPause } from './provider.js'
+import { endsInPause, excerptStart } from './provider.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
@@ -11,37 +11,23 @@ const maxClaims = 300
 
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
-// Resolve shared and overlapping quotes before sorting. The pause marker refers
-// to the last model item, which can start before a fact nested inside it.
+// The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
-  const segments = words.segment(text)
-  const finalQuote = selection.claims.at(-1)?.excerpt
-  function locate(excerpt) {
-    if (selection.paused && excerpt === finalQuote) return text.lastIndexOf(excerpt)
-    const first = text.indexOf(excerpt)
-    if (first < 0 || text.indexOf(excerpt, first + 1) < 0) return first
-    for (let at = first; at >= 0; at = text.indexOf(excerpt, at + 1)) {
-      const end = at + excerpt.length
-      if (segments.containing(at)?.index !== at && !/['’]/u.test(text[at - 1])) continue
-      if (end === text.length || segments.containing(end)?.index === end) return at
-    }
-    return first
-  }
-
   const spans = selection.claims.map(claim => {
-    const start = locate(claim.excerpt)
+    const start = excerptStart(text, claim)
     return { claim, start, end: start + claim.excerpt.length }
   }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
   let split = text.length
   if (atLimit && !selection.unfinished && endsInPause(text)) {
+    const segments = words.segment(text)
     // Carry the entire token even if an excerpt begins after an attached prefix.
     // Walk backwards so overlapping claims are held and released as a group.
     for (let i = spans.length - 1; i >= 0; i--) {
       const { claim, start, end } = spans[i]
-      const paused = selection.paused === undefined
-        ? /^[.\s…]*$/u.test(text.slice(end))
-        : selection.paused && claim.excerpt === finalQuote
-      if (paused || end === text.length || end > split) split = segments.containing(start)?.index ?? start
+      const final = end > spans.at(-1).start
+      if (end > split || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
+        split = segments.containing(start)?.index ?? start
+      }
     }
   }
   return { spans, split }
@@ -164,7 +150,7 @@ export function liveSession(provider, send, debit) {
     const texts = await Promise.all(turn.map(part => part.transcript))
     if (signal.aborted) return {}
     const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
-    if (unfinished) parts.unshift({ ...unfinished })
+    if (unfinished) parts.unshift(...unfinished.parts.map(part => ({ ...part })))
     // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
     // so the selector can hear a continuation. Preserve initials like U.S. and questions.
     for (const part of parts.slice(0, -1)) {
@@ -218,21 +204,26 @@ export function liveSession(provider, send, debit) {
     appendContext(complete.slice(0, split).trimEnd())
 
     // A turn may contain several separate claims. Date each at its first spoken part.
-    function heardAt(index) {
-      for (const part of parts) {
-        if (index < part.text.length) return part.atMs
-        index -= part.text.length + 1
+    function position(index) {
+      for (let i = 0; i < parts.length; i++) {
+        if (index <= parts[i].text.length) return { i, offset: index }
+        index -= parts[i].text.length + 1
       }
-      return parts[0].atMs
     }
 
-    if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    if (split < complete.length) {
-      unfinished = { text: current.slice(split), atMs: heardAt(split), checks: [], endMs: forcedEndMs }
+    if (split < current.length) {
+      const { i, offset } = position(split)
+      const tail = parts.slice(i)
+      tail[0] = { ...tail[0], text: tail[0].text.slice(offset) }
+      unfinished = { text: current.slice(split), parts: tail }
+      if (!selection.unfinished) {
+        unfinished.checks = []
+        unfinished.endMs = forcedEndMs
+      }
     }
     for (const { claim, start } of spans) {
       if (capture.signal.aborted) break
-      const atMs = heardAt(start)
+      const atMs = parts[position(start).i].atMs
       if (start >= split) unfinished.checks.push({ claim, atMs })
       else check(claim, atMs)
     }

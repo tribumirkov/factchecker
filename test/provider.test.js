@@ -130,26 +130,27 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
 
 test('at the clip limit the selector can identify omitted hesitation in any script', async t => {
   const current = '产量增长了80%，嗯…'
-  const claim = { excerpt: '产量增长了80%', claim: '产量增长了80%。' }
+  const claim = { excerpt: '产量增长了80%', claim: '产量增长了80%。', occurrence: 1, paused: true }
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body)
-    assert.ok(request.text.format.schema.required.includes('paused'))
+    const item = request.text.format.schema.properties.claims.items
+    assert.ok(item.required.includes('paused') && item.required.includes('occurrence'))
     assert.equal(JSON.parse(request.input).current, current)
     const invalid = { excerpt: 'Not spoken', claim: 'Not spoken' }
-    const text = JSON.stringify({ ready: true, claims: [invalid, claim], unfinished: '', paused: true })
+    const text = JSON.stringify({ ready: true, claims: [invalid, claim], unfinished: '' })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
   const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
-  assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '', paused: true })
+  assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '' })
 })
 
-test('a rejected final excerpt cannot mark the surviving claim as unpaused', async t => {
-  const valid = { excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.' }
-  const invalid = { excerpt: 'Unspoken', claim: 'Unspoken.' }
+test('a rejected final excerpt leaves the surviving claim’s pause intact', async t => {
+  const valid = { excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.', paused: true }
+  const invalid = { excerpt: 'Unspoken', claim: 'Unspoken.', paused: false }
   t.mock.method(globalThis, 'fetch', async () => {
-    const text = JSON.stringify({ ready: false, claims: [valid, invalid], unfinished: '', paused: true })
+    const text = JSON.stringify({ ready: false, claims: [valid, invalid], unfinished: '' })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
@@ -161,9 +162,9 @@ test('a rejected final excerpt cannot mark the surviving claim as unpaused', asy
 test('a repeated attribution after an apostrophe keeps its final position and pause', async t => {
   const phrase = 'OMS a annoncé hier 30 cas'
   const fact = { excerpt: 'Paris est en France.', claim: 'Paris est en France.' }
-  const report = { excerpt: phrase, claim: phrase }
+  const report = { excerpt: phrase, claim: phrase, occurrence: 2, paused: true }
   t.mock.method(globalThis, 'fetch', async () => {
-    const text = JSON.stringify({ ready: false, claims: [fact, report], unfinished: '', paused: true })
+    const text = JSON.stringify({ ready: false, claims: [fact, report], unfinished: '' })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
@@ -172,8 +173,20 @@ test('a repeated attribution after an apostrophe keeps its final position and pa
     const current = prefix + phrase + ' ? Paris est en France. Oui, l’' + phrase + ', euh…'
     const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
     assert.deepEqual(result.claims, [fact, report])
-    assert.equal(result.paused, true)
   }
+})
+
+test('only the first three spoken claims survive an oversized reversed response', async t => {
+  const claims = ['A rose.', 'B fell.', 'C rose.', 'D fell.'].map(excerpt => ({ excerpt, claim: excerpt, occurrence: 1 }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims: claims.toReversed(), unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(claims.map(item => item.excerpt).join(' '), '')
+  assert.deepEqual(result.claims, claims.slice(0, 3))
+  assert.equal(result.ready, false)
 })
 
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
