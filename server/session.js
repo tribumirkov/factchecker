@@ -10,19 +10,25 @@ const maxClaims = 300
 
 function claimKey(claim) {
   // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
-  return claim.normalize('NFKC').toLowerCase().replace(/(?<=\p{L})-(?=\p{L})/gu, ' ').replaceAll('−', '-')
-    .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,:/]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
+  return claim.normalize('NFKC').toLowerCase()
+    .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})|(?<=\p{L})-(?=\p{N})/gu, ' ')
+    .replaceAll('−', '-')
+    .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
 }
 
 function inSpeechOrder(text, claims) {
+  // An excerpt like “5%” must not start inside “15%”, “2.5%” or “1,005%”.
+  const insideNumber = new Set()
+  for (const { 0: number, index } of text.matchAll(/\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*/gu)) {
+    for (let i = 1; i < number.length; i++) insideNumber.add(index + i)
+  }
   // Reserve longer quotes first so a short correction cannot borrow another claim's timestamp.
   const spans = []
   for (const claim of claims.toSorted((a, b) => b.excerpt.length - a.excerpt.length)) {
     const { excerpt } = claim
     for (let start = text.indexOf(excerpt); start >= 0; start = text.indexOf(excerpt, start + 1)) {
       const end = start + excerpt.length
-      if (/^\p{N}/u.test(excerpt) && /\p{N}/u.test(text[start - 1])) continue
-      if (/\p{N}$/u.test(excerpt) && /\p{N}/u.test(text[end])) continue
+      if (insideNumber.has(start) || insideNumber.has(end)) continue
       if (spans.some(span => start < span.end && end > span.start)) continue
       spans.push({ claim, start, end })
       break
@@ -117,7 +123,7 @@ export function liveSession(provider, send, debit) {
     // A retry can repeat just the fragment, without a new correction or parent ID.
     if (followUpTo || issued.get(key)?.isFollowUp) card.followUp = claim
     send(card)
-    issued.set(key, { id, claim, isFollowUp: Boolean(card.followUp) })
+    issued.set(key, { id, claim, excerpt, isFollowUp: Boolean(card.followUp) })
     if (inFlight >= maxResearchInFlight) {
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -164,8 +170,8 @@ export function liveSession(provider, send, debit) {
     if (texts.some(text => !text)) return { current, gap: true }
     try {
       if (draft) draft.selecting = true
-      const cards = Array.from(issued, ([key, { id, claim }]) =>
-        seen.has(key) ? { id, claim } : { id, claim, retryable: true })
+      const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
+        seen.has(key) ? { id, claim } : { id, claim, excerpt, retryable: true })
       const selection = await provider.select(current, previous,
         AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
       return { current, parts, selection }
@@ -178,8 +184,9 @@ export function liveSession(provider, send, debit) {
     if (gap) issued.clear()
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     const split = current.length - (selection?.unfinished.length ?? 0)
-    const complete = current.slice(0, split).trimEnd()
-    if (complete) previous = previous ? previous + '\n' + complete : complete
+    const complete = current.slice(0, split)
+    const transcript = complete.trimEnd()
+    if (transcript) previous = previous ? previous + '\n' + transcript : transcript
     unfinished = undefined
     if (!selection) return
 

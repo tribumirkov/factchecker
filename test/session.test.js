@@ -48,9 +48,11 @@ async function playTurns(t, parts, { select = selected, verify = () => evidence 
 test('duplicate detection preserves numeric corrections and ignores word hyphenation', async t => {
   const amounts = ['$5', '€5', '€ 5', '<5%', '>5%', '> 5 %', '−5%', '-5%', '+5%', '5‰']
   const fee = amount => 'The fee was ' + amount + '.'
-  const { checked } = await playTurns(t, [...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.'])
+  const { checked } = await playTurns(t, [
+    ...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.', 'The 10-year rate rose.', 'The 10 year rate rose.'
+  ])
   assert.deepEqual(checked, [
-    ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰'].map(fee), 'State-owned firms grew.'
+    ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰'].map(fee), 'State-owned firms grew.', 'The 10-year rate rose.'
   ])
 })
 
@@ -78,15 +80,15 @@ test('a successful retry of a failed follow-up still displays the full assertion
 
 test('a short correction uses its own occurrence after a similar figure in another clip', async t => {
   const first = 'Fares rose.'
-  const turnout = 'Turnout fell by 15%.'
+  const turnout = 'What about 2.5% or 1,005%? Turnout fell by 15%.'
   const schools = 'Two schools opened'
   const clips = [first, turnout, schools, 'And the fare hike? 5%.']
   const events = []
   const session = liveSession({
     transcribe: async () => clips.shift(),
     select: async text => text === first ? selected(text) : { unfinished: '', claims: [
-      { excerpt: '5%.', claim: 'Fares rose by 5%.', followUpTo: '1' },
-      { excerpt: turnout, claim: turnout },
+      { excerpt: '5%', claim: 'Fares rose by 5%.', followUpTo: '1' },
+      { excerpt: 'Turnout fell by 15%.', claim: 'Turnout fell by 15%.' },
       { excerpt: schools, claim: schools }
     ] },
     verify: async () => evidence
@@ -100,8 +102,15 @@ test('a short correction uses its own occurrence after a similar figure in anoth
   speak(9, 10)
   await setImmediate()
   assert.deepEqual(events.filter(e => e.type === 'claim').map(e => [e.excerpt, e.atMs]), [
-    [first, 0], [turnout, 3400], [schools, 5300], ['5%.', 7200]
+    [first, 0], ['Turnout fell by 15%.', 3400], [schools, 5300], ['5%', 7200]
   ])
+})
+
+test('an accepted excerpt may include the space before an unfinished suffix', async t => {
+  const { checked } = await playTurns(t, ['Fares rose. Costs fell by'], {
+    select: () => ({ unfinished: 'Costs fell by', claims: [{ excerpt: 'Fares rose. ', claim: 'Fares rose.' }] })
+  })
+  assert.deepEqual(checked, ['Fares rose.'])
 })
 
 test('an unavailable card remains a follow-up target and a spoken retry can succeed', async t => {
@@ -118,7 +127,7 @@ test('an unavailable card remains a follow-up target and a spoken retry can succ
       return evidence
     }
   })
-  assert.deepEqual(contexts[1], [{ id: '1', claim: first, retryable: true }])
+  assert.deepEqual(contexts[1], [{ id: '1', claim: first, excerpt: first, retryable: true }])
   assert.deepEqual(checked, [first, qualified, first])
   assert.deepEqual(contexts.at(-1).find(card => card.claim === first), { id: '3', claim: first })
 })
@@ -174,7 +183,7 @@ test('a card blocked by busy researchers is available for a later correction', a
   await setImmediate()
   speak(9, 25)
   await setImmediate()
-  assert.deepEqual(calls.at(-1).at(-1), { id: '6', claim: 'Claim 6', retryable: true })
+  assert.deepEqual(calls.at(-1).at(-1), { id: '6', claim: 'Claim 6', excerpt: 'Claim 6', retryable: true })
 })
 
 test('a late qualifier gets its own check while the first is pending, even after a long pause', async t => {

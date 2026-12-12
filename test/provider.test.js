@@ -49,7 +49,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
       output: [{ type: 'message', content: [{
         type: 'output_text',
         text: JSON.stringify({ ready: true, unfinished: '', claims: [
-          { excerpt, claim, followUpTo: '' }, { excerpt: 'Invented excerpt', claim, followUpTo: '' }
+          { excerpt, claim, followUpTo: '', retry: false }, { excerpt: 'Invented excerpt', claim, followUpTo: '', retry: false }
         ] })
       }] }]
     })
@@ -96,10 +96,14 @@ test('the model can hold only an exact unfinished suffix and cannot research par
     { ready: 'true', claims: [complete], unfinished: '' },
     { ready: true, claims: [complete], unfinished: '' }
   ]
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
-    status: 'completed',
-    output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answers.shift()) }] }]
-  }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const answer = answers.shift()
+    answer.claims = answer.claims.map(item => ({ ...item, retry: false }))
+    return Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answer) }] }]
+    })
+  })
   const provider = openAIProvider('test')
   assert.deepEqual(await provider.select(current, ''), { ready: false, claims: [complete], unfinished: 'Costs fell by' })
   await assert.rejects(provider.select(current, ''), /Invalid claim selection/)
@@ -121,7 +125,7 @@ test('a follow-up needs a real earlier card and an exact new excerpt', async t =
     const request = JSON.parse(body)
     assert.deepEqual(JSON.parse(request.input), { current, previous, issued })
     assert.equal(request.store, false)
-    const text = JSON.stringify({ ready: true, unfinished: '', claims: answers.shift() })
+    const text = JSON.stringify({ ready: true, unfinished: '', claims: answers.shift().map(item => ({ retry: false, ...item })) })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
@@ -129,5 +133,23 @@ test('a follow-up needs a real earlier card and an exact new excerpt', async t =
   const provider = openAIProvider('test')
   const select = () => provider.select(current, previous, undefined, issued)
   assert.deepEqual(await select(), { ready: true, unfinished: '', claims: [update] })
+  while (answers.length) assert.deepEqual(await select(), { ready: false, unfinished: '', claims: [] })
+})
+
+test('only a failed card ID can be retried, and its original research assertion survives paraphrasing', async t => {
+  const excerpt = 'By 12% in 2024.'
+  const original = 'Fares rose by 12% in 2024.'
+  const issued = [{ id: '1', claim: 'Fares rose.' }, { id: '2', claim: original, retryable: true }]
+  const retry = { excerpt, claim: 'In 2024, fares rose 12%.', followUpTo: '2', retry: true }
+  const answers = [retry, { ...retry, followUpTo: '1' }, { ...retry, followUpTo: '9' }, { ...retry, followUpTo: '' }]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, unfinished: '', claims: [answers.shift()] })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const provider = openAIProvider('test')
+  const select = () => provider.select(excerpt, original, undefined, issued)
+  assert.deepEqual((await select()).claims, [{ excerpt, claim: original, followUpTo: '' }])
   while (answers.length) assert.deepEqual(await select(), { ready: false, unfinished: '', claims: [] })
 })
