@@ -15,7 +15,7 @@ const provider = {
   },
 
   async select(text) {
-    return { claims: [{ claim: text, excerpt: text }], unfinished: '' }
+    return { ready: true, claims: [{ claim: text, excerpt: text }], unfinished: '' }
   },
 
   async summarize(checks) {

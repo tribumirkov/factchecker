@@ -48,7 +48,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
       status: 'completed',
       output: [{ type: 'message', content: [{
         type: 'output_text',
-        text: JSON.stringify({ unfinished: '', claims: [{ excerpt, claim }, { excerpt: 'Invented excerpt', claim }] })
+        text: JSON.stringify({ ready: true, unfinished: '', claims: [{ excerpt, claim }, { excerpt: 'Invented excerpt', claim }] })
       }] }]
     })
   })
@@ -56,7 +56,9 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   const provider = openAIProvider('synthetic-provider-credential')
   const signal = new AbortController().signal
   const text = await provider.transcribe(Buffer.from('synthetic wav'), signal)
-  const { claims } = await provider.select(text, 'Opening remarks.', signal)
+  const context = 'Opening remarks.\nWe are discussing Congress.\nThe next topic is representation.'
+  const { claims, ready } = await provider.select(text, context, signal)
+  assert.equal(ready, false, 'a fabricated excerpt prevents early release')
   assert.deepEqual(claims, [{ excerpt, claim }])
   const result = await provider.verify(claim, signal)
 
@@ -67,7 +69,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(selection.url, 'https://api.openai.com/v1/responses')
   const selectionBody = JSON.parse(selection.body)
   assert.equal(selectionBody.store, false)
-  assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: 'Opening remarks.' })
+  assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: context })
   const researchBody = JSON.parse(research.body)
   assert.equal(researchBody.store, false)
   assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
@@ -87,14 +89,19 @@ test('the model can hold only an exact unfinished suffix and cannot research par
   const complete = { excerpt: 'The school is open.', claim: 'The school is open.' }
   const premature = { excerpt: 'Costs fell', claim: 'Costs fell.' }
   const answers = [
-    { claims: [complete, premature], unfinished: 'Costs fell by' },
-    { claims: [], unfinished: 'Unspoken words' }
+    { ready: true, claims: [complete, premature], unfinished: 'Costs fell by' },
+    { ready: false, claims: [], unfinished: 'Unspoken words' },
+    { ready: 'true', claims: [complete], unfinished: '' },
+    { ready: true, claims: [complete], unfinished: '' }
   ]
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     status: 'completed',
     output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answers.shift()) }] }]
   }))
   const provider = openAIProvider('test')
-  assert.deepEqual(await provider.select(current, ''), { claims: [complete], unfinished: 'Costs fell by' })
+  assert.deepEqual(await provider.select(current, ''), { ready: false, claims: [complete], unfinished: 'Costs fell by' })
   await assert.rejects(provider.select(current, ''), /Invalid claim selection/)
+  await assert.rejects(provider.select(current, ''), /Invalid claim selection/)
+  const ready = await provider.select(complete.excerpt, '')
+  assert.equal(ready.ready, true)
 })
