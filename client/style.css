@@ -91,7 +91,10 @@ time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
 .spinner { width: 11px; height: 11px; border: 1.5px solid #bbc4b4; border-top-color: #4d6349; border-radius: 50%; animation: spin .85s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-blockquote { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.39; overflow-wrap: anywhere; }
+blockquote, .follow-up p { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.39; overflow-wrap: anywhere; }
+.follow-up { display: grid; gap: 5px; }
+.follow-up span { font-size: 12px; font-weight: 700; color: var(--green); }
+.follow-up blockquote { font-size: 14px; font-weight: 400; color: var(--muted); }
 .explanation { margin: 10px 0 0; font-size: 14px; line-height: 1.55; color: #465044; overflow-wrap: anywhere; }
 .source { display: inline-block; font-size: 12px; font-weight: 650; border-radius: 5px; padding: 2px 6px; background: #e8eee3; color: #214b39; margin: 0 3px; text-underline-offset: 2px; }
 
@@ -173,7 +176,7 @@ input { font: inherit; font-size: 17px; width: 100%; padding: 15px 12px; border:
   .feed-heading { padding-top: 28px; padding-bottom: 16px; }
   .feed-heading h1 { font-size: 40px; letter-spacing: -.05em; }
   .card { padding: 21px 23px; }
-  blockquote { font-size: 18px; }
+  blockquote, .follow-up p { font-size: 18px; }
   .explanation { font-size: 16px; }
   ol { gap: 14px; }
   #saved { padding-bottom: 18px; }

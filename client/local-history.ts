@@ -1,7 +1,8 @@
 import type { Check } from './card.js'
+import type { ClaimText } from './events.js'
 
-export type HistoryItem = Check & {
-  id: number; heard: number; excerpt: string; listening: string; position: number; summary?: string
+export type HistoryItem = Check & ClaimText & {
+  id: number; heard: number; listening: string; position: number; summary?: string
 }
 export type HistoryPage = { items: HistoryItem[]; next: string | null }
 

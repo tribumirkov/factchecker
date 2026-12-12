@@ -204,13 +204,17 @@ async function syntheticMic(page) {
     MediaDevices.prototype.getUserMedia = async () => {
       const context = new AudioContext()
       const stream = context.createMediaStreamDestination()
-      const tone = context.createOscillator()
-      const gain = context.createGain()
-      tone.connect(gain).connect(stream)
-      gain.gain.setValueAtTime(0.2, context.currentTime)
-      gain.gain.setValueAtTime(0, context.currentTime + 1.3)
-      tone.start()
-      tone.stop(context.currentTime + 1.4)
+      function speak(duration) {
+        const tone = context.createOscillator()
+        const gain = context.createGain()
+        tone.connect(gain).connect(stream)
+        gain.gain.setValueAtTime(0.2, context.currentTime)
+        gain.gain.setValueAtTime(0, context.currentTime + duration)
+        tone.start()
+        tone.stop(context.currentTime + duration + 0.1)
+      }
+      speak(1.3)
+      window.testFollowUp = () => speak(2.8)
       await context.resume()
       window.testMicTrack = stream.stream.getAudioTracks()[0]
       return stream.stream
@@ -272,6 +276,45 @@ async function signIn(page, request, email) {
   await page.getByLabel('Six-digit code').fill(await message.text())
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Start listening' })).toBeEnabled()
+}
+
+for (const signedIn of [false, true]) {
+  const storage = signedIn ? 'account' : 'local'
+  test('a follow-up keeps its own evidence in the feed and ' + storage + ' history', async ({ page, request }, info) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    await syntheticMic(page)
+    await page.goto(signedIn ? 'http://127.0.0.1:4176/' : 'http://127.0.0.1:4175/')
+    if (signedIn) await signIn(page, request, 'follow-' + info.project.name + '@example.test')
+    await page.getByRole('button', { name: 'Start listening' }).click()
+    const cards = page.locator('#cards .card')
+    await expect(cards.first()).toContainText('Supported', { timeout: 10000 })
+    const first = await cards.first().textContent()
+    await page.evaluate(() => window.testFollowUp())
+    await expect(cards.nth(1)).toContainText('Checking…', { timeout: 10000 })
+    await expect(cards.nth(1)).toContainText('All 435 House seats belong to one state.')
+    await page.getByRole('button', { name: 'Stop listening' }).click()
+    await expect(page.locator('#session-status')).toHaveText('Session ended')
+    await expect(cards.first()).toHaveText(first)
+
+    async function checkPair(pair) {
+      await expect(pair).toHaveCount(2)
+      await expect(pair.first()).toContainText('Supported')
+      await expect(pair.last()).toContainText('Contradicted')
+      await expect(pair.locator('blockquote')).toHaveText(['“The House has 435 seats.”', '“All of them in one state.”'])
+      await expect(pair.last()).toContainText('Follow-up')
+      await expect(pair.last()).toContainText('All 435 House seats belong to one state.')
+      await pair.last().locator('summary').click()
+      await expect(pair.last().getByRole('link')).toHaveAttribute('href', 'https://www.census.gov/')
+    }
+    await checkPair(cards)
+    await page.reload()
+    await page.getByRole('button', { name: 'Fact-check history' }).click()
+    const session = page.locator('.history-session > summary')
+    await expect(session).toContainText('The House seat count was accurate, but the distribution was wrong.')
+    await session.click()
+    await checkPair(page.locator('#saved .card'))
+    expect(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
 }
 
 test('email sign-in, opt-in capture, private history, fresh home and deletion', async ({ page, request }, info) => {

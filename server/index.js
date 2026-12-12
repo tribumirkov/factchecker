@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { configuredAccounts, json } from './accounts.js'
 import { frameBytes } from './audio.js'
 import { openAIProvider } from './provider.js'
-import { liveSession, socketLifetime } from './session.js'
+import { liveSession } from './session.js'
 import { listeningId } from './store.js'
 import { createSummaryHandler, isLoopback } from './summary.js'
 
@@ -95,7 +95,6 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
     }
 
     sockets.handleUpgrade(request, socket, head, connection => {
-      const started = Date.now()
       let listening
       const claims = new Map()
       const debit = member && ((kind, amount) => accounts.store.take(member.owner, kind, amount, Date.now()))
@@ -111,7 +110,8 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           claims.delete(event.id)
           try {
             listening ??= listeningId(session.startedAt)
-            accounts.store.save(member.owner, session.startedAt + claim.atMs, claim.excerpt, event, listening, Number(claim.id))
+            accounts.store.save(member.owner, session.startedAt + claim.atMs, claim.excerpt,
+              { ...event, followUp: claim.followUp }, listening, Number(claim.id))
           } catch {
             connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
           }
@@ -121,7 +121,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
       }
       const session = liveSession(provider, send, debit, () => connection.readyState === WebSocket.OPEN)
       const expiry = member && setTimeout(() => connection.terminate(),
-        Math.min(member.expires, started + socketLifetime) - Date.now())
+        Math.min(member.expires - Date.now(), 61 * 60 * 1000))
       connection.on('error', () => connection.terminate())
       connection.once('close', () => {
         clearTimeout(expiry)
