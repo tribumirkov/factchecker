@@ -149,7 +149,7 @@ export function liveSession(provider, send, debit) {
 
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
-  async function selectTurn(turn, signal, { draft, atLimit = false } = {}) {
+  async function selectTurn(turn, signal, draft) {
     // A previous selection may have completed after this turn was already queued.
     releasePausedClaims(turn[0].atMs)
     const texts = await Promise.all(turn.map(part => part.transcript))
@@ -167,7 +167,7 @@ export function liveSession(provider, send, debit) {
     try {
       if (draft) draft.selecting = true
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]), { atLimit })
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
@@ -249,7 +249,7 @@ export function liveSession(provider, send, debit) {
           continue
         }
         try {
-          const result = await (draft ?? selectTurn(turn, capture.signal, { atLimit: forcedEndMs !== undefined }))
+          const result = await (draft ?? selectTurn(turn, capture.signal))
           if (!capture.signal.aborted) commit(result, forcedEndMs)
         } catch {
           if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
@@ -278,7 +278,7 @@ export function liveSession(provider, send, debit) {
     const draft = { controller: new AbortController(), selecting: false }
     preview = draft
     const signal = AbortSignal.any([draft.controller.signal, capture.signal])
-    draft.result = selectTurn(pending, signal, { draft }).then(result => {
+    draft.result = selectTurn(pending, signal, draft).then(result => {
       if (preview === draft) {
         draft.selecting = false
         const quiet = receivedFrames * frameMs - pending.at(-1).endMs

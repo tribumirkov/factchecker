@@ -129,7 +129,7 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
 })
 
-test('at the clip limit the selector can identify omitted hesitation in any script', async t => {
+test('the selector can identify omitted hesitation in any script', async t => {
   const current = '产量增长了80%，嗯…'
   const claim = { excerpt: '产量增长了80%', claim: '产量增长了80%。', occurrence: 1, paused: true }
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
@@ -143,17 +143,17 @@ test('at the clip limit the selector can identify omitted hesitation in any scri
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
+  const result = await openAIProvider('test').select(current, '')
   assert.deepEqual(result, { claims: [claim], ready: false, unfinished: '' })
 })
 
-test('hesitation after an ellipsis keeps the pause open only until substantive speech resumes', async t => {
+test('hesitation keeps the pause open only until substantive speech resumes', async t => {
   const prefix = 'Sales grew 5%'
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body)
     assert.ok(request.text.format.schema.properties.claims.items.required.includes('paused'))
     const { current } = JSON.parse(request.input)
-    const excerpt = current.endsWith('um.') ? prefix : current
+    const excerpt = current.endsWith('um.') && current.includes(prefix) ? prefix : current
     const claims = [{ excerpt, claim: excerpt, occurrence: 1, paused: !current.endsWith('in Berlin.') }]
     const text = JSON.stringify({ claims, ready: true, unfinished: '' })
     return Response.json({
@@ -161,15 +161,14 @@ test('hesitation after an ellipsis keeps the pause open only until substantive s
     })
   })
   const provider = openAIProvider('test')
-  for (const atLimit of [false, true]) {
-    for (const ending of ['... um.', '… uh.', '... 嗯。', '... euh.']) {
-      const paused = await provider.select(prefix + ending, '', undefined, { atLimit })
-      assert.equal(paused.ready, false)
-    }
-    for (const ending of ['... in 2021.', '... in Berlin.']) {
-      const qualified = await provider.select(prefix + ending, '', undefined, { atLimit })
-      assert.equal(qualified.ready, true)
-    }
+  for (const text of ['Well... Sales grew 5%, um.', 'Sales grew 5%, um.', 'I heard lakes can look pink, um.',
+    'Sales grew 5%... um.', 'Sales grew 5%… uh.', 'Sales grew 5%... 嗯。', 'Sales grew 5%... euh.']) {
+    const paused = await provider.select(text, '')
+    assert.equal(paused.ready, false)
+  }
+  for (const ending of ['... in 2021.', '... in Berlin.']) {
+    const qualified = await provider.select(prefix + ending, '')
+    assert.equal(qualified.ready, true)
   }
 })
 
@@ -182,7 +181,7 @@ test('a rejected final excerpt leaves the surviving claim’s pause intact', asy
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  const selection = await openAIProvider('test').select('Sales grew 5%...', '', undefined, { atLimit: true })
+  const selection = await openAIProvider('test').select('Sales grew 5%...', '')
   assert.deepEqual(selection, { ready: false, claims: [valid], unfinished: '' })
 })
 
@@ -198,7 +197,7 @@ test('a repeated attribution after an apostrophe keeps its final position and pa
   })
   for (const prefix of ['Est-ce que l’', 'Est-ce que ']) {
     const current = prefix + phrase + ' ? Paris est en France. Oui, l’' + phrase + ', euh…'
-    const result = await openAIProvider('test').select(current, '', undefined, { atLimit: true })
+    const result = await openAIProvider('test').select(current, '')
     assert.deepEqual(result.claims, [fact, report])
   }
 })

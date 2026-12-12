@@ -64,20 +64,38 @@ const pauseGuidance = `
 A final "..." or "…" can be a pause or mathematical notation. Preserve its meaning.
 If the statement would be complete with a full stop, include it in claims and set ready false.
 Input "I heard it can sometimes snow in the Sahara..."
-Output {"claims":[{"excerpt":"I heard it can sometimes snow in the Sahara...","claim":"It can sometimes snow in the Sahara.","occurrence":1}],"unfinished":"","ready":false}
+Output {"claims":[{"excerpt":"I heard it can sometimes snow in the Sahara...","claim":"It can sometimes snow in the Sahara.","occurrence":1,"paused":true}],"unfinished":"","ready":false}
 Input "The city grew by 3%..."
-Output {"claims":[{"excerpt":"The city grew by 3%...","claim":"The city (unspecified) grew by 3%.","occurrence":1}],"unfinished":"","ready":false}
+Output {"claims":[{"excerpt":"The city grew by 3%...","claim":"The city (unspecified) grew by 3%.","occurrence":1,"paused":true}],"unfinished":"","ready":false}
 Input "I heard it can sometimes..."
 Output {"claims":[],"unfinished":"I heard it can sometimes...","ready":false}`
 
+const classifyPause = `
+Classify the end of the final assertion. Ignore earlier pauses, including ellipses before
+or inside the assertion. Set paused false for all earlier assertions.
+Set paused true and ready false if the final assertion ends in an ellipsis or hesitation
+and only punctuation or hesitation follows, even if the excerpt includes the hesitation.
+"Well... the party won, um.", "Sales grew 5%... um." and "Sales grew 5%… 嗯。" are paused.
+"Sales grew 5%... in 2021." and "Sales grew 5%... in Berlin." end with substantive words,
+so set paused false. Set paused false if a separate thought follows the assertion.
+Return every complete paused assertion in claims. Only omit the filler itself. A pause does
+not make the assertion unfinished. For example:
+Input "Well... sales rose, um."
+Output {"claims":[{"excerpt":"sales rose","claim":"Sales rose (company and period unspecified).","occurrence":1,"paused":true}],"unfinished":"","ready":false}
+Input "Acme sales rose... by 5% in 2021."
+Output {"claims":[{"excerpt":"Acme sales rose... by 5% in 2021.","claim":"Acme sales rose by 5% in 2021.","occurrence":1,"paused":false}],"unfinished":"","ready":true}`
+
 const finalCheck = `
 Final check before responding:
+- Apply all exclusions first, including after "I heard". Never check private allegations about
+  classmates, neighbors, colleagues or other private people, even if a crime is alleged.
+  Leave them out of both claims and unfinished. Apply the rules below only to public facts.
 - Include the speaker's introductory "I heard" in the verbatim excerpt for an unnamed source.
   Leave it out of the research claim. This also applies when the statement ends in a period.
 - A complete observation with alternatives is ONE claim. An ellipsis after a complete observation
   leaves unfinished empty. Only use unfinished if you can identify a missing part of the sentence.
 Input "I heard some flowers can sometimes turn blue or pink in acidic soil..."
-Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","occurrence":1}],"unfinished":"","ready":false}`
+Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","occurrence":1,"paused":true}],"unfinished":"","ready":false}`
 
 export function endsInPause(text) {
   return /(?:\.\s*\.\s*\.|…)[\p{P}\s]*$/u.test(text)
@@ -130,30 +148,17 @@ const claimsSchema = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { excerpt: { type: 'string' }, claim: { type: 'string' }, occurrence: { type: 'integer', minimum: 1 } },
-        required: ['excerpt', 'claim', 'occurrence'],
+        properties: {
+          excerpt: { type: 'string' }, claim: { type: 'string' },
+          occurrence: { type: 'integer', minimum: 1 }, paused: { type: 'boolean' }
+        },
+        required: ['excerpt', 'claim', 'occurrence', 'paused'],
         additionalProperties: false
       }
     }
   },
   required: ['claims', 'unfinished', 'ready'],
   additionalProperties: false
-}
-
-const claimItem = claimsSchema.properties.claims.items
-const pauseSchema = {
-  ...claimsSchema,
-  properties: {
-    ...claimsSchema.properties,
-    claims: {
-      type: 'array',
-      items: {
-        ...claimItem,
-        properties: { ...claimItem.properties, paused: { type: 'boolean' } },
-        required: [...claimItem.required, 'paused']
-      }
-    }
-  }
 }
 
 export function openAIProvider(apiKey) {
@@ -198,35 +203,16 @@ export function openAIProvider(apiKey) {
       return response.text.trim().slice(0, 3500)
     },
 
-    async select(current, previous, signal, { atLimit = false } = {}) {
+    async select(current, previous, signal) {
       if (/^[.…\s]*$/u.test(current)) return { claims: [], unfinished: '', ready: false }
       const trailingPause = endsInPause(current)
-      const askPause = atLimit || (!trailingPause && ellipsis.test(current))
-      const schema = askPause ? pauseSchema : claimsSchema
-      let instructions = trailingPause ? selector + pauseGuidance : selector
-      if (askPause) instructions += `
-Classify the end of the final assertion. Ignore earlier pauses, including ellipses before
-or inside the assertion. Set paused false for all earlier assertions.
-Set paused true and ready false if the final assertion ends in an ellipsis or hesitation
-and only punctuation or hesitation follows, even if the excerpt includes the hesitation.
-"Well... the party won, um.", "Sales grew 5%... um." and "Sales grew 5%… 嗯。" are paused.
-"Sales grew 5%... in 2021." and "Sales grew 5%... in Berlin." end with substantive words,
-so set paused false. Set paused false if a separate thought follows the assertion.`
-      instructions += finalCheck
-      if (askPause) instructions += `
-Return every complete paused assertion in claims. Only omit the filler itself. A pause does
-not make the assertion unfinished. For example:
-Input "Well... sales rose, um."
-Output {"claims":[{"excerpt":"sales rose","claim":"Sales rose (company and period unspecified).","occurrence":1,"paused":true}],"unfinished":"","ready":false}
-Input "Sales rose... by 5% in 2021."
-Output {"claims":[{"excerpt":"Sales rose... by 5% in 2021.","claim":"Sales rose by 5% in 2021 (company unspecified).","occurrence":1,"paused":false}],"unfinished":"","ready":true}`
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
-        instructions,
+        instructions: selector + (trailingPause ? pauseGuidance : '') + classifyPause + finalCheck,
         temperature: 0,
         input: JSON.stringify({ previous, current }),
         max_output_tokens: 650,
-        text: { format: { type: 'json_schema', name: 'claims', strict: true, schema } }
+        text: { format: { type: 'json_schema', name: 'claims', strict: true, schema: claimsSchema } }
       }, signal)
       const content = outputText(response)
       const { claims, unfinished, ready } = JSON.parse(content.text)
@@ -244,10 +230,13 @@ Output {"claims":[{"excerpt":"Sales rose... by 5% in 2021.","claim":"Sales rose 
         .sort((a, b) => a.start - b.start)
         .slice(0, 3)
         .map(({ claim }) => claim)
-      // The excerpt may include the hesitation. Classify from the pause
-      // itself. A subsequent figure or date cannot be a hesitation sound.
-      const hesitation = askPause && accepted.some(item => item.paused === true
-        && /(?:\.\s*\.\s*\.|…)[^\p{N}]*$/u.test(current.slice(excerptStart(complete, item))))
+      // A hesitation can be inside or outside the excerpt, even without an
+      // ellipsis. A final figure after a pause is a substantive continuation.
+      const hesitation = accepted.some(item => {
+        if (item.paused !== true) return false
+        const speech = current.slice(excerptStart(complete, item))
+        return !(ellipsis.test(speech) && /\p{N}[\p{P}\s]*$/u.test(speech))
+      })
       return {
         claims: accepted,
         unfinished: unfinished.length <= 500 ? unfinished : '',

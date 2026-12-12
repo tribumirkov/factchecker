@@ -187,10 +187,10 @@ for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconne
     const calls = []
     const session = liveSession({
       transcribe: async () => parts.shift(),
-      select: async (text, _previous, _signal, { atLimit }) => {
+      select: async text => {
         calls.push(text)
         const excerpt = text === opening && hesitations.includes(ending) ? 'The party won 80%' : text
-        return { claims: [{ excerpt, claim: excerpt, paused: atLimit && excerpt !== text }], ready: false, unfinished: '' }
+        return { claims: [{ excerpt, claim: excerpt, paused: excerpt !== text }], ready: false, unfinished: '' }
       },
       verify: async claim => { checks.push(claim); return evidence }
     }, () => {})
@@ -223,7 +223,7 @@ test('an earlier ellipsis leaves a separate trailing hesitation open to a qualif
   const checks = []
   const session = liveSession({
     transcribe: async () => parts.shift(),
-    select: async (current, _previous, _signal, { atLimit }) => atLimit
+    select: async current => !current.includes('80%')
       ? { claims: [{ excerpt: 'the party won', claim: 'The party won.', paused: true }], ready: false, unfinished: '' }
       : selected(current),
     verify: async claim => { checks.push(claim); return evidence }
