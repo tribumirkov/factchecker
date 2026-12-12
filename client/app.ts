@@ -1,5 +1,5 @@
 import { keepScreenAwake, openMicrophone } from './capture.js'
-import { byId, setupAccount } from './account.js'
+import { byId, setupAccount, summarizeLocalSession } from './account.js'
 import { claimCard } from './card.js'
 import { saveLocalCheck } from './local-history.js'
 import type { SessionEvent } from './events.js'
@@ -16,6 +16,7 @@ const cardById = new Map<string, ReturnType<typeof claimCard> & { heard: number 
 let signedIn = false
 let signInRequired = false
 let localHistory = false
+const localWrites: Promise<void>[] = []
 
 let mode: Mode = 'idle'
 let liveAvailable = false
@@ -101,6 +102,7 @@ function reset() {
   microphone?.abort()
   microphone = undefined
   cardById.clear()
+  localWrites.length = 0
   cards.replaceChildren()
   pending = 0
   newBelow = false
@@ -152,12 +154,12 @@ function setResult(event: Extract<SessionEvent, { type: 'result' }>) {
   if (localHistory && event.status !== 'unavailable') {
     const current = generation
     const { status, explanation, sources } = event
-    void saveLocalCheck({
+    localWrites.push(saveLocalCheck({
       listening, position: Number(event.id), heard: card.heard, excerpt: card.excerpt,
       followUp: card.followUp, interpretation: card.interpretation, status, explanation, sources
     }).catch(() => {
       if (current === generation) say('A check could not be saved to this browser’s history.')
-    })
+    }))
   }
 }
 
@@ -247,6 +249,11 @@ async function start() {
         mode = 'review'
         finished = true
         render()
+        if (localWrites.length && !event.interrupted) {
+          const completed = listening
+          void Promise.all(localWrites).then(() => summarizeLocalSession(completed))
+            .catch(() => { /* History can retry. */ })
+        }
         break
     }
   })

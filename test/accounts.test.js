@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import WebSocket from 'ws'
 import { configuredAccounts, createAccounts } from '../server/accounts.js'
+import { frameBytes } from '../server/audio.js'
 import { createApp } from '../server/index.js'
 import { hash, listeningId, openStore, sessionSeconds } from '../server/store.js'
 
@@ -26,12 +27,14 @@ test('durable sessions, account isolation, pagination, expiry and erasure', t =>
   const { owner } = store.session(key, now)
   for (let i = 0; i < 27; i++) store.save(owner, now + i, 'Claim ' + i, result)
   store.save(owner, now, 'Failed', { ...result, status: 'unavailable' })
+  store.saveSummary(owner, store.history(owner).items[0].id, 'A saved recap.')
   store.close()
   store = openStore(database)
   assert.equal(store.session(key, now).owner, owner)
   const page = store.history(owner)
   assert.equal(page.items.length, 25)
   assert.equal(page.items[0].excerpt, 'Claim 26')
+  assert.equal(page.items[0].summary, 'A saved recap.')
   assert.deepEqual(store.history(owner, page.next).items.map(c => c.excerpt), ['Claim 1', 'Claim 0'])
   const other = store.session(store.login({ subject: 'google:second' }, now), now)
   assert.deepEqual(store.history(other.owner).items, [])
@@ -240,6 +243,99 @@ function cookie(response) {
   assert.match(header, /HttpOnly; SameSite=Lax/)
   return header.split(';')[0]
 }
+
+async function finishTalk(stream) {
+  const events = []
+  stream.on('message', data => events.push(JSON.parse(data)))
+  await once(stream, 'open')
+  const closed = once(stream, 'close')
+  for (let i = 0; i < 4; i++) stream.send(Buffer.alloc(frameBytes, 4))
+  stream.send('stop')
+  await closed
+  return events
+}
+
+test('Stop starts one background recap from the final saved checks and shares it with history', { timeout: 5000 }, async t => {
+  const recap = Promise.withResolvers()
+  const inputs = []
+  const first = Promise.withResolvers()
+  const { call, start, verify, live, store } = await fixture(t, {
+    async transcribe() { return 'First. It grew. Third.' },
+    async select() {
+      return { unfinished: '', claims: [
+        { excerpt: 'First.', claim: 'First.' },
+        { excerpt: 'It grew.', claim: 'The city grew.', context: ['The city'] },
+        { excerpt: 'Third.', claim: 'Third.' }
+      ] }
+    },
+    async verify(claim) {
+      if (claim === 'First.') return first.promise
+      if (claim === 'Third.') throw new Error('Unavailable')
+      return result
+    },
+    async summarize(checks) {
+      inputs.push(checks)
+      return recap.promise
+    }
+  })
+  const session = cookie(await verify(cookie(await start())))
+  const { owner } = store.session(session.split('=')[1], Date.now())
+  const stream = live(session)
+  t.after(() => stream.terminate())
+  stream.on('message', data => {
+    const event = JSON.parse(data)
+    if (event.type === 'result' && event.id === '2') first.resolve(result)
+  })
+  const events = await finishTalk(stream)
+  assert.equal(events.at(-1).type, 'done')
+  assert.deepEqual(inputs.map(checks => checks.map(check => check.excerpt)), [['First.', 'The city grew.']])
+  const [latest, earlier] = store.history(owner).items
+  assert.ok(latest.id > earlier.id)
+  assert.equal(latest.summary, null)
+
+  // Open history while the background request is still in flight.
+  const lookup = Promise.withResolvers()
+  const sessionChecks = store.sessionChecks
+  t.mock.method(store, 'sessionChecks', (...args) => {
+    lookup.resolve()
+    return sessionChecks(...args)
+  })
+  const response = call('/history/summary', {
+    method: 'POST', cookie: session, body: { listening: latest.listening, id: latest.id }
+  })
+  await lookup.promise
+  recap.resolve('Two verified findings.')
+  assert.deepEqual(await (await response).json(), { summary: 'Two verified findings.' })
+  assert.equal(inputs.length, 1)
+  assert.deepEqual(store.history(owner).items.map(check => check.summary), ['Two verified findings.', null])
+})
+
+test('a failed background recap leaves the check available for a history retry', async t => {
+  let attempts = 0
+  const { call, start, verify, live } = await fixture(t, {
+    async transcribe() { return 'A claim.' },
+    async select(text) { return { unfinished: '', claims: [{ excerpt: text, claim: text }] } },
+    async verify() { return result },
+    async summarize() {
+      if (++attempts === 1) throw new Error('Temporary outage')
+      return 'Retried recap.'
+    }
+  })
+  const session = cookie(await verify(cookie(await start())))
+  const events = await finishTalk(live(session))
+  assert.equal(events.at(-1).type, 'done')
+  assert.equal(attempts, 1)
+  const history = async () => (await (await call('/history', { cookie: session })).json()).items
+  const [check] = await history()
+  assert.equal(check.explanation, result.explanation)
+  assert.equal(check.summary, null)
+  const retry = await call('/history/summary', {
+    method: 'POST', cookie: session, body: { listening: check.listening, id: check.id }
+  })
+  assert.equal(retry.status, 200)
+  assert.equal((await history())[0].summary, 'Retried recap.')
+  assert.equal(attempts, 2)
+})
 
 test('codes require the requesting browser, expire, limit attempts and cannot be replayed', async t => {
   const { call, start, wait, verify } = await fixture(t)

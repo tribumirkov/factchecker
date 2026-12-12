@@ -48,6 +48,20 @@ export function saveLocalCheck(check: Omit<HistoryItem, 'id' | 'summary'>) {
   return transaction('readwrite', store => store.add(check))
 }
 
+export async function localSessionChecks(listening: string) {
+  const checks: HistoryItem[] = []
+  await transaction('readonly', store => {
+    const cursor = store.index('bySession').openCursor(listening)
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) return
+      checks.push({ ...row.value, id: Number(row.primaryKey) })
+      row.continue()
+    }
+  })
+  return checks
+}
+
 export function saveLocalSummary(id: number, summary: string) {
   return transaction('readwrite', store => {
     const request = store.openCursor(id)

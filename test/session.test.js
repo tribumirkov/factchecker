@@ -705,6 +705,7 @@ test('exhausted daily research allowance stops capture before a paid check start
   await setImmediate()
   assert.deepEqual(charges, [['audio', 1100], ['research', 1]])
   assert.deepEqual(events.map(event => event.type), ['notice', 'stopped', 'done'])
+  assert.equal(events.at(-1).interrupted, true)
 })
 
 function searchAnswer(text, annotations) {

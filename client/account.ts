@@ -1,5 +1,5 @@
-import { appendSessions } from './history.js'
-import { localHistoryPage, saveLocalSummary, type HistoryPage, type HistoryItem } from './local-history.js'
+import { appendSessions, speechOrder } from './history.js'
+import { localHistoryPage, localSessionChecks, saveLocalSummary, type HistoryPage, type HistoryItem } from './local-history.js'
 
 export function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -21,7 +21,7 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
   if (!response.ok) throw new Error('Settings unavailable')
   const config: Config = await response.json()
   if (!config.accounts) {
-    setupHistory(localHistoryPage, true)
+    setupHistory(localHistoryPage, latest => summarizeLocalSession(latest.listening, latest.id))
     return config
   }
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel('factchecker') : null
@@ -58,7 +58,7 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
     if (response.status === 401) reload()
     if (!response.ok) throw new Error('History unavailable')
     return clear ? { items: [], next: null } : response.json()
-  })
+  }, latest => summarize(latest))
   return config
 }
 
@@ -129,7 +129,39 @@ function setupEmail(changed: () => void) {
   }
 }
 
-function setupHistory(getPage: (before: string | null, clear: boolean) => Promise<HistoryPage>, local = false) {
+const pending = new Map<number, Promise<string>>()
+
+async function generate(latest: HistoryItem, checks?: HistoryItem[]) {
+  const input = checks ? {
+    checks: checks.sort(speechOrder).map(({ excerpt, followUp, interpretation, status, explanation }) => ({
+      excerpt: (followUp ?? interpretation ?? excerpt).slice(0, 700), status, explanation: explanation.slice(0, 500)
+    }))
+  } : { listening: latest.listening, id: latest.id }
+  const response = await request('/history/summary', 'POST', input)
+  if (!response.ok) throw new Error('Summary unavailable')
+  const { summary } = await response.json()
+  if (checks) await saveLocalSummary(latest.id, summary)
+  return summary
+}
+
+function summarize(latest: HistoryItem, checks?: HistoryItem[]) {
+  const job = pending.get(latest.id) ?? generate(latest, checks).finally(() => pending.delete(latest.id))
+  pending.set(latest.id, job)
+  return job
+}
+
+export async function summarizeLocalSession(listening: string, expectedId?: number) {
+  const checks = await localSessionChecks(listening)
+  // The session index returns equal keys in insertion order, even when research finishes out of order.
+  const latest = checks.at(-1)
+  if (!latest || (expectedId !== undefined && latest.id !== expectedId)) throw new Error('Session changed')
+  return latest.summary || summarize(latest, checks)
+}
+
+function setupHistory(
+  getPage: (before: string | null, clear: boolean) => Promise<HistoryPage>,
+  summarizeSession: (latest: HistoryItem) => Promise<string>
+) {
   const dialog = byId<HTMLDialogElement>('history')
   const saved = byId('saved')
   const status = byId('history-message')
@@ -137,7 +169,6 @@ function setupHistory(getPage: (before: string | null, clear: boolean) => Promis
   const clear = byId<HTMLButtonElement>('clear-history')
   let version = 0
   let next: string | null
-  const pending = new Map<number, Promise<string>>()
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting || !dialog.open || !saved.contains(entry.target)) continue
@@ -145,25 +176,6 @@ function setupHistory(getPage: (before: string | null, clear: boolean) => Promis
       entry.target.dispatchEvent(new Event('summarize'))
     }
   }, { root: dialog })
-
-  async function generate(latest: HistoryItem, checks: HistoryItem[]) {
-    const input = local ? {
-      checks: checks.map(({ excerpt, followUp, interpretation, status, explanation }) => ({
-        excerpt: (followUp ?? interpretation ?? excerpt).slice(0, 700), status, explanation: explanation.slice(0, 500)
-      }))
-    } : { listening: latest.listening, id: latest.id }
-    const response = await request('/history/summary', 'POST', input)
-    if (!response.ok) throw new Error('Summary unavailable')
-    const { summary } = await response.json()
-    if (local) await saveLocalSummary(latest.id, summary)
-    return summary
-  }
-
-  function summarize(latest: HistoryItem, checks: HistoryItem[]) {
-    const job = pending.get(latest.id) ?? generate(latest, checks).finally(() => pending.delete(latest.id))
-    pending.set(latest.id, job)
-    return job
-  }
 
   async function load(clearAll = false) {
     const current = ++version
@@ -176,7 +188,7 @@ function setupHistory(getPage: (before: string | null, clear: boolean) => Promis
         observer.disconnect()
         saved.replaceChildren()
       }
-      appendSessions(saved, data.items, observer, summarize)
+      appendSessions(saved, data.items, observer, summarizeSession)
       next = data.next
       status.textContent = saved.childElementCount ? '' : 'Your completed live checks will appear here.'
       more.hidden = !next

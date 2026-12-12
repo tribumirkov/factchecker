@@ -2,10 +2,14 @@ import { claimCard } from './card.js'
 import type { HistoryItem } from './local-history.js'
 
 const outcomes = ['supported', 'contradicted', 'unclear'] as const
-type Summarize = (latest: HistoryItem, checks: HistoryItem[]) => Promise<string>
+type Summarize = (latest: HistoryItem) => Promise<string>
+
+export function speechOrder(a: HistoryItem, b: HistoryItem) {
+  return a.heard - b.heard || a.position - b.position
+}
 
 function sessionRow(listening: string, checks: HistoryItem[], observer: IntersectionObserver, summarize: Summarize) {
-  checks.sort((a, b) => a.heard - b.heard || a.position - b.position)
+  checks.sort(speechOrder)
   const row = document.createElement('li')
   const session = document.createElement('details')
   session.className = 'history-session'
@@ -21,7 +25,7 @@ function sessionRow(listening: string, checks: HistoryItem[], observer: Intersec
   if (!latest.summary) {
     summary.addEventListener('summarize', async () => {
       try {
-        summary.textContent = await summarize(latest, checks)
+        summary.textContent = await summarize(latest)
       } catch {
         summary.textContent = 'Summary unavailable. Expand to read the checks.'
       }
