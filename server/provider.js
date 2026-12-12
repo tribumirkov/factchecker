@@ -79,7 +79,7 @@ export function excerptIndex(text, excerpt, from = 0, preferLast = false) {
   if (first < 0 || text.indexOf(excerpt, first + 1) < 0) return first
   // When the same text also occurs inside a longer word, prefer whole words.
   const segments = words.segment(text)
-  let match = first
+  let match = preferLast ? text.lastIndexOf(excerpt) : first
   for (let at = first; at >= 0; at = text.indexOf(excerpt, at + 1)) {
     const end = at + excerpt.length
     if (segments.containing(at)?.index !== at) continue
@@ -222,7 +222,8 @@ export function openAIProvider(apiKey) {
         .slice(0, 3)
       return {
         claims: accepted,
-        ...(pausedClaim && accepted.at(-1) === pausedClaim ? { paused: true } : {}),
+        ...(askPause && typeof paused === 'boolean'
+          ? { paused: Boolean(pausedClaim && accepted.at(-1) === pausedClaim) } : {}),
         unfinished: unfinished.length <= 500 ? unfinished : '',
         ready: ready && !trailingPause && !unfinished && accepted.length > 0 && accepted.length === claims.length
       }

@@ -170,18 +170,22 @@ export function liveSession(provider, send, debit) {
     let split = current.length - (selection?.unfinished.length ?? 0)
     // Locate excerpts in order once so a repeated phrase cannot move the pause
     // boundary to a later substring than the one used for its timestamp.
-    let cursor = 0
+    const offsets = new Map()
+    const complete = current.slice(0, split)
     const located = (selection?.claims ?? []).map(claim => {
       const preferLast = selection.paused && claim === selection.claims.at(-1)
-      const start = excerptIndex(current, claim.excerpt, cursor, preferLast)
-      if (start >= 0) cursor = start + claim.excerpt.length
-      return { claim, start: start >= 0 ? start : excerptIndex(current, claim.excerpt) }
+      // Separate assertions can overlap. Advance only for an identical quote.
+      const start = excerptIndex(complete, claim.excerpt, offsets.get(claim.excerpt), preferLast)
+      if (start >= 0) offsets.set(claim.excerpt, start + claim.excerpt.length)
+      return { claim, start: start >= 0 ? start : excerptIndex(complete, claim.excerpt, 0, preferLast) }
     })
     const last = located.at(-1)
     let paused
     if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
       const trailing = current.slice(last.start + last.claim.excerpt.length)
-      if (last.start >= 0 && (selection.paused || /^[.\s…]*$/u.test(trailing))) {
+      // An ellipsis in the excerpt itself belongs to that claim. For omitted
+      // words respect the selector's distinction between filler and a new idea.
+      if (last.start >= 0 && (!trailing || (selection.paused ?? /^[.\s…]*$/u.test(trailing)))) {
         split = last.start
         paused = last.claim
       }

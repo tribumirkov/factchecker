@@ -237,6 +237,25 @@ for (const name of ['Donald', 'McDonald']) {
   })
 }
 
+test('overlapping excerpts retain their timestamp before a separate trailing thought', async t => {
+  const sentence = 'Bananas, which are berries, grow on herbs.'
+  const parts = [sentence + ' As for', 'other fruits,', 'I wonder which are berries...']
+  const cards = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => ({
+      claims: [sentence, 'which are berries'].map(excerpt => ({ excerpt, claim: excerpt })),
+      unfinished: '', paused: false, ready: false
+    }),
+    verify: async () => evidence
+  }, event => { if (event.type === 'claim') cards.push(event) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  assert.deepEqual(cards.map(card => card.atMs), [0, 0])
+})
+
 test('a trailing opinion with a repeated substring leaves the preceding claim independent', async t => {
   const parts = ['We know cats are mammals. I', 'wonder if', 'wildcats are mammals...']
   const checks = []
