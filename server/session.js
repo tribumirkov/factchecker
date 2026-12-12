@@ -172,7 +172,8 @@ export function liveSession(provider, send, debit) {
     // boundary to a later substring than the one used for its timestamp.
     let cursor = 0
     const located = (selection?.claims ?? []).map(claim => {
-      const start = excerptIndex(current, claim.excerpt, cursor)
+      const preferLast = selection.paused && claim === selection.claims.at(-1)
+      const start = excerptIndex(current, claim.excerpt, cursor, preferLast)
       if (start >= 0) cursor = start + claim.excerpt.length
       return { claim, start: start >= 0 ? start : excerptIndex(current, claim.excerpt) }
     })

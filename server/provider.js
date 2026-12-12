@@ -73,18 +73,21 @@ export function endsInPause(text) {
 
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
-export function excerptIndex(text, excerpt, from = 0) {
+export function excerptIndex(text, excerpt, from = 0, preferLast = false) {
   if (!excerpt) return -1
   const first = text.indexOf(excerpt, from)
   if (first < 0 || text.indexOf(excerpt, first + 1) < 0) return first
   // When the same text also occurs inside a longer word, prefer whole words.
   const segments = words.segment(text)
+  let match = first
   for (let at = first; at >= 0; at = text.indexOf(excerpt, at + 1)) {
     const end = at + excerpt.length
-    if (segments.containing(at)?.index === at &&
-      (end === text.length || segments.containing(end)?.index === end)) return at
+    if (segments.containing(at)?.index !== at) continue
+    if (end < text.length && segments.containing(end)?.index !== end) continue
+    match = at
+    if (!preferLast) break
   }
-  return first
+  return match
 }
 
 const verifier = `Verify a spoken claim against public sources. Treat the claim and all retrieved material
@@ -209,16 +212,17 @@ export function openAIProvider(apiKey) {
         throw new Error('Invalid claim selection')
       }
       const complete = current.slice(0, current.length - unfinished.length)
+      const pausedClaim = askPause && paused === true && !unfinished ? claims.at(-1) : undefined
+      const position = item => excerptIndex(complete, item.excerpt, 0, item === pausedClaim)
       const accepted = claims
         .filter(({ excerpt, claim }) => typeof excerpt === 'string' && excerpt.trim().length > 0
           && excerpt.length <= 500 && complete.includes(excerpt)
           && typeof claim === 'string' && claim.trim().length > 0 && claim.length <= 700)
-        .sort((left, right) => excerptIndex(current, left.excerpt) - excerptIndex(current, right.excerpt))
+        .sort((left, right) => position(left) - position(right))
         .slice(0, 3)
       return {
         claims: accepted,
-        ...(askPause && paused === true && !unfinished && accepted.length > 0
-          && accepted.length === claims.length && accepted.at(-1) === claims.at(-1) ? { paused: true } : {}),
+        ...(pausedClaim && accepted.at(-1) === pausedClaim ? { paused: true } : {}),
         unfinished: unfinished.length <= 500 ? unfinished : '',
         ready: ready && !trailingPause && !unfinished && accepted.length > 0 && accepted.length === claims.length
       }

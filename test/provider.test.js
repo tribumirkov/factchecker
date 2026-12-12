@@ -135,7 +135,8 @@ test('at the clip limit the selector can identify omitted hesitation in any scri
     const request = JSON.parse(body)
     assert.ok(request.text.format.schema.required.includes('paused'))
     assert.equal(JSON.parse(request.input).current, current)
-    const text = JSON.stringify({ ready: true, claims: [claim], unfinished: '', paused: true })
+    const invalid = { excerpt: 'Not spoken', claim: 'Not spoken' }
+    const text = JSON.stringify({ ready: true, claims: [invalid, claim], unfinished: '', paused: true })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })

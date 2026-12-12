@@ -217,23 +217,25 @@ for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconne
   })
 }
 
-test('a repeated substring inside a name cannot take the later claim’s timestamp', async t => {
-  const parts = ['Is it true McDonald won 80%?', 'No,', 'Donald won 80%...']
-  const cards = []
-  const session = liveSession({
-    transcribe: async () => parts.shift(),
-    select: async () => selected('Donald won 80%'),
-    verify: async () => evidence
-  }, event => { if (event.type === 'claim') cards.push(event) })
-  t.after(() => session.close())
-  const speak = microphone(t, session)
-  for (let clip = 0; clip < 3; clip++) speak(5, 7)
-  await setImmediate()
-  assert.deepEqual(cards, [])
-  session.stop()
-  await setImmediate()
-  assert.deepEqual(cards.map(card => card.atMs), [2400])
-})
+for (const name of ['Donald', 'McDonald']) {
+  test('a question about ' + name + ' cannot take the later paused claim’s timestamp', async t => {
+    const parts = ['Is it true ' + name + ' won 80%?', 'Yes,', 'Donald won 80%, um...']
+    const cards = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async () => ({ ...selected('Donald won 80%'), paused: true }),
+      verify: async () => evidence
+    }, event => { if (event.type === 'claim') cards.push(event) })
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    for (let clip = 0; clip < 3; clip++) speak(5, 7)
+    await setImmediate()
+    assert.deepEqual(cards, [])
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(cards.map(card => card.atMs), [2400])
+  })
+}
 
 test('a trailing opinion with a repeated substring leaves the preceding claim independent', async t => {
   const parts = ['We know cats are mammals. I', 'wonder if', 'wildcats are mammals...']
