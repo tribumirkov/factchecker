@@ -1,5 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
-import { claimSpans, endsInPause } from './provider.js'
+import { claimKey, claimSpans, endsInPause } from './provider.js'
 
 const transcriptionTimeout = 12000
 const selectionTimeout = 8000
@@ -136,7 +136,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
       return
     }
 
-    const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+    const key = claimKey(claim)
     if (!key || seen.has(key)) return
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     seen.add(key)

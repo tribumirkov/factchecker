@@ -291,6 +291,28 @@ test('duplicate broad claims cannot displace an exact nested assertion', async t
   }
 })
 
+test('duplicate research claims cannot occupy a second reservation or a fresh slot', async t => {
+  const prefix = 'France produces wine, and Paris is its capital...'
+  const start = prefix.indexOf('Paris')
+  const slots = [{ start: 0, end: prefix.length }, { start, end: prefix.length }]
+  const claims = [
+    { excerpt: prefix, claim: 'France produces wine.' },
+    { excerpt: 'France produces wine', claim: 'FRANCE produces wine' },
+    { excerpt: 'Paris is its capital', claim: 'Paris is the capital of France.' },
+    { excerpt: 'Wine is produced in France.', claim: 'France produces wine!' },
+    ...['A rose.', 'B grew.', 'C fell.'].map(excerpt => ({ excerpt, claim: excerpt }))
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const current = prefix + ' Wine is produced in France. A rose. B grew. C fell.'
+  const result = await openAIProvider('test').select(current, '', undefined, { length: prefix.length, slots })
+  assert.deepEqual(result.claims, [claims[0], claims[2], ...claims.slice(4)])
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'

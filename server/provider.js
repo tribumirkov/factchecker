@@ -122,6 +122,10 @@ export function claimSpans(text, claims) {
   }).sort((a, b) => a.spoken - b.spoken || a.start - b.start)
 }
 
+export function claimKey(claim) {
+  return claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+}
+
 function selectInOrder(text, claims, held) {
   const spans = claimSpans(text, claims)
   const boundary = held?.length ?? 0
@@ -146,24 +150,31 @@ function selectInOrder(text, claims, held) {
   }
   // Seed distinct verbatim matches before considering duplicate broad
   // excerpts. An augmenting path can move a match but never removes it.
-  const exact = new Set()
+  const keys = new Map(spans.map(span => [span, claimKey(span.claim.claim)]))
+  const chosen = new Set([''])
   for (const slot of slots) {
-    const match = spans.find(s => !exact.has(s) && s.start === slot.start && s.end === slot.end)
+    const match = spans.find(s => !chosen.has(keys.get(s)) && s.start === slot.start && s.end === slot.end)
     if (!match) continue
     assigned.set(slot, match)
-    exact.add(match)
+    chosen.add(keys.get(match))
   }
   // Prefer old facts over extended quotes that can use a new speech slot.
-  const remaining = spans.filter(span => !exact.has(span))
-  const old = remaining.filter(span => span.end <= boundary)
-  const extended = remaining.filter(span => span.end > boundary)
+  const old = spans.filter(span => span.end <= boundary)
+  const extended = spans.filter(span => span.end > boundary)
   for (const span of [...old, ...extended]) {
     if (assigned.size === slots.length) break
-    assign(span, new Set())
+    const key = keys.get(span)
+    if (!chosen.has(key) && assign(span, new Set())) chosen.add(key)
   }
-  const carried = new Set(assigned.values())
-  const fresh = spans.filter(s => s.end > boundary && !carried.has(s)).slice(0, 3)
-  return spans.filter(s => carried.has(s) || fresh.includes(s)).map(s => s.claim)
+  const selected = new Set(assigned.values())
+  for (const span of extended) {
+    if (selected.size === assigned.size + 3) break
+    const key = keys.get(span)
+    if (chosen.has(key)) continue
+    chosen.add(key)
+    selected.add(span)
+  }
+  return spans.filter(span => selected.has(span)).map(span => span.claim)
 }
 
 const verifier = `Verify a spoken claim against public sources. Treat the claim and all retrieved material
