@@ -237,24 +237,61 @@ for (const name of ['Donald', 'McDonald']) {
   })
 }
 
-test('two checks sharing an excerpt cannot split a later name', async t => {
-  const excerpt = 'Donald won gold and silver...'
-  const parts = [excerpt, 'I wonder if', 'McDonald won gold and silver...']
-  const cards = []
-  const session = liveSession({
-    transcribe: async () => parts.shift(),
-    select: async () => ({
-      claims: ['Donald won gold.', 'Donald won silver.'].map(claim => ({ excerpt, claim })),
-      unfinished: '', paused: false, ready: false
-    }),
-    verify: async () => evidence
-  }, event => { if (event.type === 'claim') cards.push(event) })
-  t.after(() => session.close())
-  const speak = microphone(t, session)
-  for (let clip = 0; clip < 3; clip++) speak(5, 7)
-  await setImmediate()
-  assert.deepEqual(cards.map(card => card.atMs), [0, 0])
-})
+for (const prefix of ['', 'Mc']) {
+  test('shared excerpts stay at the assertion before a question about ' + prefix + 'Donald', async t => {
+    const excerpt = 'Donald won gold and silver...'
+    const parts = [excerpt, 'I wonder if', prefix + excerpt]
+    const cards = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async () => ({
+        claims: ['Donald won gold.', 'Donald won silver.'].map(claim => ({ excerpt, claim })),
+        unfinished: '', paused: false, ready: false
+      }),
+      verify: async () => evidence
+    }, event => { if (event.type === 'claim') cards.push(event) })
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    for (let clip = 0; clip < 3; clip++) speak(5, 7)
+    await setImmediate()
+    assert.deepEqual(cards.map(card => card.atMs), [0, 0])
+  })
+}
+
+for (const [opening, excerpts, carry] of [
+  ['Imports and exports rose 5%...', ['Imports and exports rose 5%...', 'Imports and exports rose 5%...']],
+  ['Paris, which is in France, grew by 3%...', ['which is in France', 'Paris, which is in France, grew by 3%']],
+  ['Unemployment fell 5%...', ['employment fell 5%']],
+  ['هل رويترز أعلنت أمس عن 30 حالة؟ ورويترز أعلنت أمس عن 30 حالة، آه…',
+    ['رويترز أعلنت أمس عن 30 حالة'], 'ورويترز أعلنت أمس عن 30 حالة، آه…']
+]) {
+  test('carry the full paused speech for ' + opening, async t => {
+    const parts = ['Thank', 'you.', opening, 'in 2021.']
+    const checks = []
+    const calls = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async text => {
+        calls.push(text)
+        if (calls.length > 1) return selected(text)
+        return {
+          claims: excerpts.map((excerpt, i) => ({ excerpt, claim: 'Check ' + i })),
+          ready: false, paused: true, unfinished: ''
+        }
+      },
+      verify: async claim => { checks.push(claim); return evidence }
+    }, () => {})
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    for (let clip = 0; clip < 3; clip++) speak(5, 7)
+    await setImmediate()
+    assert.deepEqual(checks, [])
+    speak(10, 0)
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(checks, [(carry ?? opening) + ' in 2021.'])
+  })
+}
 
 test('overlapping excerpts retain their timestamp before a separate trailing thought', async t => {
   const sentence = 'Bananas, which are berries, grow on herbs.'
