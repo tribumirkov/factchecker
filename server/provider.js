@@ -1,4 +1,4 @@
-const selector = `Extract up to three publicly checkable factual assertions from the current segment
+const selector = limit => `Extract up to ${limit} publicly checkable factual assertions from the current segment
 of a public talk. Include general phenomena as well as quantities, dates, laws, policies and
 specific past events. Keep them in spoken order. Omit rhetoric, personal allegations about private
 people, future promises, filler, greetings, quoted examples, self-corrected assertions, questions,
@@ -203,15 +203,21 @@ export function openAIProvider(apiKey) {
       return response.text.trim().slice(0, 3500)
     },
 
-    async select(current, previous, signal) {
+    async select(current, previous, signal, held) {
       if (/^[.…\s]*$/u.test(current)) return { claims: [], unfinished: '', ready: false }
       const trailingPause = endsInPause(current)
+      const heldExcerpts = held?.excerpts?.slice(0, 3)
+      const extra = heldExcerpts?.length ?? 0
+      const instructions = extra ? selector(3 + extra) + `
+The start of current contains earlier speech awaiting a possible continuation. Reconsider
+the heldExcerpts in light of what follows. Allow up to ${extra} assertions from that earlier
+speech plus three new assertions. Keep a correction or qualification with its assertion.` : selector('three')
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
-        instructions: selector + (trailingPause ? pauseGuidance : '') + classifyPause + finalCheck,
+        instructions: instructions + (trailingPause ? pauseGuidance : '') + classifyPause + finalCheck,
         temperature: 0,
-        input: JSON.stringify({ previous, current }),
-        max_output_tokens: 650,
+        input: JSON.stringify({ previous, current, heldExcerpts }),
+        max_output_tokens: 650 + 200 * extra,
         text: { format: { type: 'json_schema', name: 'claims', strict: true, schema: claimsSchema } }
       }, signal)
       const content = outputText(response)
@@ -221,15 +227,18 @@ export function openAIProvider(apiKey) {
         throw new Error('Invalid claim selection')
       }
       const complete = current.slice(0, current.length - unfinished.length)
-      const accepted = claims
+      const ordered = claims
         .filter(({ excerpt, claim, occurrence = 1 }) => typeof excerpt === 'string' && excerpt.trim().length > 0
           && excerpt.length <= 500 && Number.isSafeInteger(occurrence) && occurrence > 0
           && typeof claim === 'string' && claim.trim().length > 0 && claim.length <= 700)
         .map(claim => ({ claim, start: excerptStart(complete, claim) }))
         .filter(({ start }) => start >= 0)
         .sort((a, b) => a.start - b.start)
-        .slice(0, 3)
-        .map(({ claim }) => claim)
+      const carried = ({ start, claim }) => extra > 0 && start + claim.excerpt.search(/\S/u) < held.length
+      const accepted = [
+        ...ordered.filter(carried).slice(0, extra),
+        ...ordered.filter(span => !carried(span)).slice(0, 3)
+      ].map(({ claim }) => claim)
       // A hesitation can be inside or outside the excerpt, even without an
       // ellipsis. A final figure after a pause is a substantive continuation.
       const hesitation = accepted.some(item => {

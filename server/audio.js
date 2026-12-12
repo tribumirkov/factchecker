@@ -6,6 +6,7 @@ export const frameBytes = frameSamples * 2
 const maxFrames = 80
 const quietFrames = 7
 export const quietMs = quietFrames * frameMs
+export const pauseMs = 2500
 const prefixFrames = 3
 
 export class SpeechBuffer {
@@ -49,9 +50,8 @@ export class SpeechBuffer {
   }
 
   finish() {
-    // A size cut can leave the end of a word in a segment too short for
-    // transcription. Distinguish that loss from an isolated noise burst.
-    const clipped = this.#voiced > 0 && this.#lastEnd !== undefined && this.#start - this.#lastEnd < quietMs
+    // Let the session decide whether a short burst interrupted pending speech.
+    const clipped = this.#voiced > 0 && this.#lastEnd !== undefined && this.#start - this.#lastEnd < pauseMs
     const segment = this.#voiced >= 3 ? {
       atMs: this.#start,
       endMs: (this.#framesSeen - this.#quiet) * frameMs,

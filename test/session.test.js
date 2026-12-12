@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { frameBytes, sampleRate, SpeechBuffer } from '../server/audio.js'
 import { liveSession } from '../server/session.js'
-import { parseEvidence } from '../server/provider.js'
+import { openAIProvider, parseEvidence } from '../server/provider.js'
 
 const quiet = Buffer.alloc(frameBytes)
 const voice = Buffer.alloc(frameBytes)
@@ -546,6 +546,66 @@ for (const frames of [80, 160]) {
     session.stop()
     await setImmediate()
     assert.deepEqual(checks, ['France is in Europe'])
+  })
+}
+
+test('a held assertion leaves space for three independent new checks', async t => {
+  const facts = ['A rose', 'B rose', 'C rose', 'D rose', 'E rose']
+  const parts = ['Thank you.', facts[0], facts[1], facts.slice(2).join(' ')]
+  const checks = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    const { current, heldExcerpts } = JSON.parse(request.input)
+    const claims = facts.filter(fact => current.includes(fact))
+      .map(excerpt => ({ excerpt, claim: excerpt, paused: false, occurrence: 1 }))
+    if (claims.length > 1) {
+      assert.deepEqual(heldExcerpts, [facts[0]])
+      assert.match(request.instructions, /up to 4 publicly checkable/)
+    }
+    const text = JSON.stringify({ claims, ready: true, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: openAIProvider('test').select,
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(160, 0)
+  await setImmediate()
+  speak(160, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(checks, facts.slice(0, 4))
+})
+
+for (const ready of [true, false]) {
+  test('a short burst after one second affects only a pending continuation, ready=' + ready, async t => {
+    const parts = ['Attendance', 'reached ninety' + (ready ? '.' : '...'), 'in May.']
+    const calls = []
+    const checks = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async (current, previous) => {
+        calls.push({ current, previous })
+        return current.includes('ninety') ? { ...selected(current), ready } : { claims: [], unfinished: '' }
+      },
+      verify: async claim => { checks.push(claim); return evidence }
+    }, () => {})
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    speak(160, 10)
+    await setImmediate()
+    speak(2, 7)
+    speak(5, 0)
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(checks, ready ? ['Attendance reached ninety.'] : [])
+    assert.equal(calls.at(-1).current, 'in May.')
+    assert.equal(calls.at(-1).previous.includes('[missing audio]'), !ready)
   })
 }
 

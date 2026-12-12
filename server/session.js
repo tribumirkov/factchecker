@@ -1,9 +1,8 @@
-import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
+import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
 import { endsInPause, excerptStart } from './provider.js'
 
 const transcriptionTimeout = 12000
 const researchTimeout = 35000
-const pauseMs = 2500
 const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
@@ -166,8 +165,13 @@ export function liveSession(provider, send, debit) {
     if (texts.some(text => !text)) return { current }
     try {
       if (draft) draft.selecting = true
+      // Reconsider held assertions without using up the next turn's slots.
+      const held = unfinished?.checks?.length ? {
+        length: parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ').length,
+        excerpts: unfinished.checks.map(({ claim }) => claim.excerpt)
+      } : undefined
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]), held)
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
@@ -243,9 +247,11 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft, forcedEndMs, gapAtMs } = turns.shift()
+        const { turn, draft, forcedEndMs, gapAtMs, short } = turns.shift()
         if (gapAtMs !== undefined) {
           releasePausedClaims(gapAtMs)
+          if (short && !unfinished) continue
+          if (short) send({ type: 'notice', message: 'A short speech fragment could not be transcribed.' })
           if (unfinished) appendContext(unfinished.text)
           unfinished = undefined
           appendContext('[missing audio]')
@@ -293,12 +299,11 @@ export function liveSession(provider, send, debit) {
 
   function transcribe(segment) {
     if (segment.missing || waiting >= maxTranscriptsWaiting) {
-      send({ type: 'notice', message: segment.missing
-        ? 'A short speech fragment could not be transcribed.'
-        : 'Some speech was skipped while transcription caught up.' })
+      if (!segment.missing) send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
       flush(pending.at(-1)?.endMs)
       // Process the break in speech order, including when a selection is in flight.
-      if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs })
+      if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs, short: segment.missing })
+      else if (!segment.missing) turns.at(-1).short = false
       void drain()
       return
     }
