@@ -206,7 +206,7 @@ export function openAIProvider(apiKey) {
     async select(current, previous, signal, held) {
       if (/^[.…\s]*$/u.test(current)) return { claims: [], unfinished: '', ready: false }
       const trailingPause = endsInPause(current)
-      const heldExcerpts = held?.excerpts?.slice(0, 3)
+      const heldExcerpts = held?.excerpts
       const extra = heldExcerpts?.length ?? 0
       const instructions = extra ? selector(3 + extra) + `
 The start of current contains earlier speech awaiting a possible continuation. Reconsider
@@ -217,7 +217,7 @@ speech plus three new assertions. Keep a correction or qualification with its as
         instructions: instructions + (trailingPause ? pauseGuidance : '') + classifyPause + finalCheck,
         temperature: 0,
         input: JSON.stringify({ previous, current, heldExcerpts }),
-        max_output_tokens: 650 + 200 * extra,
+        max_output_tokens: Math.min(16384, 650 + 200 * extra),
         text: { format: { type: 'json_schema', name: 'claims', strict: true, schema: claimsSchema } }
       }, signal)
       const content = outputText(response)

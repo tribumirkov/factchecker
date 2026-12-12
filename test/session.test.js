@@ -551,12 +551,12 @@ for (const frames of [80, 160]) {
 
 test('a held assertion leaves space for three independent new checks', async t => {
   const facts = ['A rose', 'B rose', 'C rose', 'D rose', 'E rose']
-  const parts = ['Thank you.', facts[0], facts[1], facts.slice(2).join(' ')]
+  const parts = ['Thank you.', facts[0] + '.', facts[1], facts.slice(2).join(' ')]
   const checks = []
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body)
     const { current, heldExcerpts } = JSON.parse(request.input)
-    const claims = facts.filter(fact => current.includes(fact))
+    const claims = (heldExcerpts ? facts : [facts[0] + '.']).filter(fact => current.includes(fact))
       .map(excerpt => ({ excerpt, claim: excerpt, paused: false, occurrence: 1 }))
     if (claims.length > 1) {
       assert.deepEqual(heldExcerpts, [facts[0]])
@@ -582,6 +582,49 @@ test('a held assertion leaves space for three independent new checks', async t =
   assert.deepEqual(checks, facts.slice(0, 4))
 })
 
+test('four shared claims can cross another forced cut and leave three slots for new speech', async t => {
+  const report = 'The bureau reported yesterday'
+  const one = report + ' that sales rose...'
+  const four = one + ' profits fell, prices rose and wages fell...'
+  const facts = ['A rose.', 'B fell.', 'C grew.']
+  const parts = [report, 'that sales rose...', 'profits fell,', 'prices rose and wages fell...', facts.join(' ')]
+  const checks = []
+  const sizes = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { current, heldExcerpts = [] } = JSON.parse(JSON.parse(body).input)
+    sizes.push(heldExcerpts.length)
+    assert.ok(heldExcerpts.every(excerpt => current.includes(excerpt)))
+    const claims = [{ excerpt: one, claim: 'Sales rose.' }]
+    if (current.includes(four)) {
+      for (const claim of ['Profits fell.', 'Prices rose.', 'Wages fell.']) claims.push({ excerpt: four, claim })
+    }
+    if (current.endsWith(facts.join(' '))) {
+      for (const claim of facts) claims.push({ excerpt: claim, claim })
+    }
+    const text = JSON.stringify({ claims, ready: false, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: openAIProvider('test').select,
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let turn = 0; turn < 2; turn++) {
+    speak(160, 0)
+    await setImmediate()
+    assert.deepEqual(checks, [])
+  }
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(sizes, [0, 1, 4])
+  assert.deepEqual(checks, ['Sales rose.', 'Profits fell.', 'Prices rose.', 'Wages fell.', ...facts])
+})
+
 for (const ending of ['Stop', 'close', 'limit']) {
   test('six reselected claims respect five concurrent searches and ' + ending, async t => {
     const opening = 'France, Spain and Germany belong to the EU...'
@@ -592,6 +635,12 @@ for (const ending of ['Stop', 'close', 'limit']) {
     const calls = []
     const events = []
     let charges = 0
+    let deadlines = 0
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    t.mock.method(AbortSignal, 'timeout', ms => {
+      if (ms === 35000) deadlines++
+      return timeout(ms)
+    })
     const session = liveSession({
       transcribe: async () => parts.shift(),
       select: async text => ({ claims: text.includes('A rose') ? [...held, ...fresh] : held, unfinished: '' }),
@@ -609,12 +658,14 @@ for (const ending of ['Stop', 'close', 'limit']) {
     await setImmediate()
     assert.equal(calls.length, 5)
     assert.equal(charges, 5)
+    assert.equal(deadlines, 5)
     assert.equal(events.filter(event => event.type === 'claim').length, 6)
     assert.ok(!events.some(event => event.type === 'done'))
     if (ending === 'close') session.close()
     gate.resolve(evidence)
     await setImmediate()
     assert.equal(calls.length, ending === 'Stop' ? 6 : 5)
+    assert.equal(deadlines, calls.length)
     assert.equal(charges, ending === 'close' ? 5 : 6)
     if (ending !== 'close') {
       const results = events.filter(event => event.type === 'result')

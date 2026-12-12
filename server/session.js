@@ -51,7 +51,7 @@ export function liveSession(provider, send, debit) {
   let stopped = false
   let done = false
   let inFlight = 0
-  let queuedCheck
+  const researchQueue = []
   let claimNumber = 0
   let previous = ''
   let unfinished
@@ -71,7 +71,7 @@ export function liveSession(provider, send, debit) {
   }
 
   function doneWhenSettled() {
-    if (!done && stopped && !handling && inFlight === 0) {
+    if (!done && stopped && !handling && inFlight === 0 && !researchQueue.length) {
       done = true
       send({ type: 'done' })
     }
@@ -90,13 +90,14 @@ export function liveSession(provider, send, debit) {
     clearContext()
     speech.clear()
     capture.abort()
-    if (queuedCheck && !research.signal.aborted) {
+    for (const { id, timer } of researchQueue.splice(0)) {
+      clearTimeout(timer)
+      if (research.signal.aborted) continue
       send({
-        type: 'result', id: queuedCheck.id, status: 'unavailable', sources: [],
+        type: 'result', id, status: 'unavailable', sources: [],
         explanation: 'This check could not start before the session limit.'
       })
     }
-    queuedCheck = undefined
     turns.length = 0
     pending = []
     doneWhenSettled()
@@ -127,32 +128,27 @@ export function liveSession(provider, send, debit) {
     seen.add(key)
     const id = String(++claimNumber)
     send({ type: 'claim', id, excerpt, atMs })
-    const request = { id, key, claim, deadline: AbortSignal.timeout(researchTimeout) }
+    const request = { id, key, claim }
     if (inFlight >= maxResearchInFlight) {
-      // A reselection can yield three held and three new assertions at once.
-      if (!queuedCheck) {
-        queuedCheck = request
-        request.deadline.addEventListener('abort', () => {
-          if (queuedCheck !== request) return
-          queuedCheck = undefined
-          seen.delete(key)
-          send({ type: 'result', id, status: 'unavailable', sources: [], explanation: 'The source check took too long.' })
-        }, { once: true })
-        return
-      }
-      seen.delete(key)
-      send({
-        type: 'result', id, status: 'unavailable', sources: [],
-        explanation: 'Too many checks were in progress. This check could not start.'
-      })
+      // Reselection can release several turns together. Queue time is bounded
+      // separately and costs no research allowance.
+      researchQueue.push(request)
+      request.timer = setTimeout(() => {
+        researchQueue.splice(researchQueue.indexOf(request), 1)
+        seen.delete(key)
+        send({ type: 'result', id, status: 'unavailable', sources: [], explanation: 'The wait for a source check was too long.' })
+        doneWhenSettled()
+      }, researchTimeout)
       return
     }
 
     startResearch(request)
   }
 
-  function startResearch({ id, key, claim, deadline }) {
+  function startResearch({ id, key, claim, timer }) {
+    clearTimeout(timer)
     inFlight++
+    const deadline = AbortSignal.timeout(researchTimeout)
     provider.verify(claim, AbortSignal.any([research.signal, deadline]))
       .then(result => {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
@@ -167,10 +163,8 @@ export function liveSession(provider, send, debit) {
       })
       .finally(() => {
         inFlight--
-        if (queuedCheck && !capture.signal.aborted && hasAllowance('research', 1)) {
-          const next = queuedCheck
-          queuedCheck = undefined
-          startResearch(next)
+        if (researchQueue.length && !capture.signal.aborted && hasAllowance('research', 1)) {
+          startResearch(researchQueue.shift())
         }
         doneWhenSettled()
       })
@@ -196,10 +190,14 @@ export function liveSession(provider, send, debit) {
     try {
       if (draft) draft.selecting = true
       // Reconsider held assertions without using up the next turn's slots.
-      const held = unfinished?.checks?.length ? {
-        length: parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ').length,
-        excerpts: unfinished.checks.map(({ claim }) => claim.excerpt)
-      } : undefined
+      let held
+      if (unfinished?.checks?.length) {
+        const prefix = parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ')
+        held = {
+          length: prefix.length,
+          excerpts: unfinished.checks.map(({ offset, claim }) => prefix.slice(offset, offset + claim.excerpt.trim().length))
+        }
+      }
       const selection = await provider.select(current, previous,
         AbortSignal.any([signal, AbortSignal.timeout(8000)]), held)
       return { current, parts, selection }
@@ -266,7 +264,7 @@ export function liveSession(provider, send, debit) {
     for (const { claim, start } of spans) {
       if (capture.signal.aborted) break
       const atMs = parts[position(start).i].atMs
-      if (start >= split) unfinished.checks.push({ claim, atMs })
+      if (start >= split) unfinished.checks.push({ claim, atMs, offset: start - split })
       else check(claim, atMs)
     }
   }
