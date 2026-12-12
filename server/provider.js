@@ -137,8 +137,7 @@ function selectInOrder(text, claims, held) {
   for (const span of spans) {
     const key = claimKey(span.claim.claim)
     if (!key) continue
-    if (!options.has(key)) options.set(key, new Map())
-    const choices = options.get(key)
+    const choices = options.get(key) ?? new Map()
     for (const slot of slots) {
       const overlap = text.slice(Math.max(slot.start, span.start), Math.min(slot.end, span.end))
       if (!/[^\p{P}\s]/u.test(overlap)) continue
@@ -147,6 +146,7 @@ function selectInOrder(text, claims, held) {
     if (span.end > boundary) {
       for (const slot of fresh) if (!choices.has(slot)) choices.set(slot, span)
     }
+    if (choices.size) options.set(key, choices)
   }
 
   // Seed distinct verbatim matches. An augmenting path can move a match
@@ -163,18 +163,28 @@ function selectInOrder(text, claims, held) {
     }
   }
   function assign(key, visited) {
-    for (const slot of options.get(key).keys()) {
+    const choices = options.get(key)
+    for (const slot of choices.keys()) {
+      if (assigned.has(slot)) continue
+      assigned.set(slot, key)
+      return true
+    }
+    for (const slot of choices.keys()) {
       if (visited.has(slot)) continue
       visited.add(slot)
-      if (!assigned.has(slot) || assign(assigned.get(slot), visited)) {
+      if (assign(assigned.get(slot), visited)) {
         assigned.set(slot, key)
         return true
       }
     }
     return false
   }
-  for (const key of options.keys()) {
-    if (!exact.has(key)) assign(key, new Set())
+  // Give claims restricted to the held prefix a chance before extensions
+  // that also qualify for new speech slots.
+  for (const canUseFresh of [false, true]) {
+    for (const [key, choices] of options) {
+      if (!exact.has(key) && choices.has(fresh[0]) === canUseFresh) assign(key, new Set())
+    }
   }
 
   const chosen = new Map()
@@ -182,17 +192,18 @@ function selectInOrder(text, claims, held) {
   const selected = new Set(chosen.values())
   // A later repetition may still acquire a qualifier at a forced cut. Keep
   // its position for the session without using a second research slot.
-  const repeats = new Map()
+  const repeats = []
   for (const span of spans) {
     const key = claimKey(span.claim.claim)
-    const first = chosen.get(key)
-    if (first && span.spoken >= first.end && (span.claim.paused || /^[\p{P}\s]*$/u.test(text.slice(span.end)))) {
-      repeats.set(key, span.claim)
+    if (!chosen.has(key) || selected.has(span)) continue
+    if (span.claim.paused || /^[\p{P}\s]*$/u.test(text.slice(span.end))) {
+      repeats.push(span.claim)
     }
   }
   return {
     accepted: spans.filter(span => selected.has(span)).map(span => span.claim),
-    repeats: [...repeats.values()]
+    repeats,
+    completeSelection: spans.length === claims.length && spans.every(span => chosen.has(claimKey(span.claim.claim)))
   }
 }
 
@@ -315,10 +326,10 @@ speech plus three new assertions. Keep a correction or qualification with its as
         .filter(({ excerpt, claim, occurrence = 1 }) => typeof excerpt === 'string' && excerpt.trim().length > 0
           && excerpt.length <= 500 && Number.isSafeInteger(occurrence) && occurrence > 0
           && typeof claim === 'string' && claim.trim().length > 0 && claim.length <= 700)
-      const { accepted, repeats } = selectInOrder(complete, valid, held)
+      const { accepted, repeats, completeSelection } = selectInOrder(complete, valid, held)
       // A hesitation can be inside or outside the excerpt, even without an
       // ellipsis. A final figure after a pause is a substantive continuation.
-      const hesitation = accepted.some(item => {
+      const hesitation = [...accepted, ...repeats].some(item => {
         if (item.paused !== true) return false
         const speech = current.slice(excerptStart(complete, item))
         return !(ellipsis.test(speech) && /\p{N}[.。]$/u.test(speech))
@@ -327,7 +338,8 @@ speech plus three new assertions. Keep a correction or qualification with its as
         claims: accepted,
         ...(repeats.length ? { repeats } : {}),
         unfinished: unfinished.length <= 500 ? unfinished : '',
-        ready: ready && !trailingPause && !hesitation && !unfinished && accepted.length > 0 && accepted.length === claims.length
+        ready: ready && !trailingPause && !hesitation && !unfinished
+          && accepted.length > 0 && valid.length === claims.length && completeSelection
       }
     },
 

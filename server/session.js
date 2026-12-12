@@ -288,10 +288,14 @@ export function liveSession(provider, send, debit, connected = () => true) {
         unfinished.waitMs = selection.ready && !endsInPause(current) ? quietMs : pauseMs
       }
     }
+    const heldKeys = new Set()
     for (const { claim, start, end, spoken } of spans) {
       if (capture.signal.aborted) break
       const atMs = parts[position(spoken).i].atMs
       if (start >= split) {
+        const key = claimKey(claim.claim)
+        if (heldKeys.has(key)) continue
+        heldKeys.add(key)
         unfinished.checks.push({ claim, atMs })
         unfinished.slots.push({ start: start - split, end: end - split })
       } else check(claim, atMs)

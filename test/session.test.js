@@ -584,6 +584,37 @@ test('a held assertion leaves space for three independent new checks', async t =
   assert.deepEqual(checks, facts.slice(0, 4))
 })
 
+test('a trailing duplicate inside a broad quote affects the pause without creating extra slots', async t => {
+  const opening = 'Sales rose. Again, sales rose, um...'
+  const parts = ['Thank you.', opening, 'by 5%.']
+  const checks = []
+  let held
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, _previous, _signal, carried) => {
+      if (carried) {
+        held = carried
+        return selected(current)
+      }
+      const short = { excerpt: 'Sales rose', claim: 'Sales rose.' }
+      const broad = { excerpt: opening, claim: 'The speaker repeated the figure.' }
+      const repeats = [{ ...short, excerpt: 'sales rose, um...', paused: true }]
+      return { claims: [short, broad], repeats, unfinished: '', ready: false }
+    },
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(160, 0)
+  await setImmediate()
+  assert.deepEqual(checks, [])
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.equal(held.slots.length, 2)
+  assert.equal(checks.length, 1)
+})
+
 test('a paused repetition keeps its own qualifier across a second forced cut', async t => {
   const excerpt = 'Sales rose...'
   const parts = ['Thank you.', excerpt, 'Again,', excerpt, 'by 5% in 2024.']

@@ -351,6 +351,52 @@ test('a duplicate with a leading separator cannot use the third slot in ordinary
   assert.deepEqual(result.claims.map(item => item.claim), ['Sales rose.', 'Imports rose.', 'Exports rose.'])
 })
 
+test('eligible speech order and held reservations are independent of duplicate context', async t => {
+  const provider = openAIProvider('test')
+  let claims
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const held = prefix => ({ length: prefix.length, slots: [{ start: 0, end: prefix.length }] })
+  const sale = { excerpt: 'Sales rose...', claim: 'Sales rose.', occurrence: 1 }
+  const later = { ...sale, occurrence: 2, paused: true }
+  const profit = { excerpt: 'Sales rose... and profits fell.', claim: 'Profits fell.' }
+  claims = [sale, profit, later]
+  const repeated = await provider.select(profit.excerpt + ' Again, Sales rose...', '', undefined, held(sale.excerpt))
+  assert.deepEqual(repeated.claims, [sale, profit])
+  assert.deepEqual(repeated.repeats, [later])
+
+  const first = { excerpt: 'Sales rose', claim: sale.claim, paused: false }
+  const filler = { excerpt: 'Sales rose, um.', claim: sale.claim, paused: true }
+  claims = [first, filler]
+  const hesitating = await provider.select(filler.excerpt, '')
+  assert.equal(hesitating.ready, false)
+  assert.deepEqual(hesitating.repeats, [filler])
+  claims = [first, { ...first, occurrence: 2 }]
+  const ready = await provider.select('Sales rose. Sales rose.', '')
+  assert.equal(ready.ready, true)
+  assert.equal(ready.claims.length, 1)
+
+  const old = 'Earlier. Sales rose...'
+  const fresh = ['A rose.', 'B grew.', 'C fell.'].map(excerpt => ({ excerpt, claim: excerpt }))
+  const context = { excerpt: 'Earlier.', claim: 'An earlier fact.' }
+  claims = [context, sale, ...fresh, { ...context, occurrence: 2 }]
+  const slots = [{ start: old.indexOf('Sales'), end: old.length }]
+  const ordered = await provider.select(old + ' A rose. B grew. C fell. Earlier.', '', undefined, { length: old.length, slots })
+  assert.deepEqual(ordered.claims, [sale, ...fresh])
+
+  const prefix = 'The bureau reported sales rose...'
+  const report = prefix + ' and A, B, C and D fell.'
+  const extensions = ['A', 'B', 'C', 'D'].map(name => ({ excerpt: report, claim: name + ' fell.' }))
+  const original = { excerpt: 'sales rose', claim: sale.claim }
+  claims = [...extensions, original]
+  const attributed = await provider.select(report, '', undefined, held(prefix))
+  assert.deepEqual(attributed.claims, [...extensions.slice(0, 3), original])
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'
