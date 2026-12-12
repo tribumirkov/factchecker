@@ -2,11 +2,18 @@ import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
 import { endsInPause, excerptStart } from './provider.js'
 
 const transcriptionTimeout = 12000
+const selectionTimeout = 8000
 const researchTimeout = 35000
+const captureLimit = 60 * 60 * 1000
 const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
+
+// Stop can leave transcripts in flight, up to three sequential selections,
+// a wait for a research slot and a full search. Allow time to deliver results.
+export const socketLifetime = captureLimit + transcriptionTimeout + maxTranscriptsWaiting * selectionTimeout
+  + 2 * researchTimeout + 14000
 
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
@@ -39,7 +46,7 @@ function locateClaims(text, selection, atLimit) {
   return { spans, split }
 }
 
-export function liveSession(provider, send, debit) {
+export function liveSession(provider, send, debit, started = Date.now()) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
@@ -62,7 +69,7 @@ export function liveSession(provider, send, debit) {
   const captureExpiry = setTimeout(() => {
     send({ type: 'notice', message: 'This listening session reached its time limit.' })
     discard()
-  }, 60 * 60 * 1000)
+  }, captureLimit)
 
   function clearContext() {
     preview = undefined
@@ -128,7 +135,7 @@ export function liveSession(provider, send, debit) {
     seen.add(key)
     const id = String(++claimNumber)
     send({ type: 'claim', id, excerpt, atMs })
-    const request = { id, key, claim }
+    const request = { id, key, claim, heardOn: new Date(started + atMs).toISOString().slice(0, 10) }
     if (inFlight >= maxResearchInFlight) {
       // Reselection can release several turns together. Queue time is bounded
       // separately and costs no research allowance.
@@ -145,11 +152,11 @@ export function liveSession(provider, send, debit) {
     startResearch(request)
   }
 
-  function startResearch({ id, key, claim, timer }) {
+  function startResearch({ id, key, claim, timer, heardOn }) {
     clearTimeout(timer)
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
-    provider.verify(claim, AbortSignal.any([research.signal, deadline]))
+    provider.verify(claim, AbortSignal.any([research.signal, deadline]), heardOn)
       .then(result => {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
       })
@@ -199,7 +206,7 @@ export function liveSession(provider, send, debit) {
         }
       }
       const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]), held)
+        AbortSignal.any([signal, AbortSignal.timeout(selectionTimeout)]), held)
       return { current, parts, selection }
     } catch {
       return { current, failed: true }

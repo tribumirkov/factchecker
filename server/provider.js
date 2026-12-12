@@ -257,12 +257,12 @@ speech plus three new assertions. Keep a correction or qualification with its as
       }
     },
 
-    async verify(claim, signal) {
+    async verify(claim, signal, heardOn = new Date().toISOString().slice(0, 10)) {
       const response = await request('responses', {
         model: 'gpt-5.4-mini',
         reasoning: { effort: 'low' },
         instructions: verifier,
-        input: JSON.stringify({ claim, heardOn: new Date().toISOString().slice(0, 10) }),
+        input: JSON.stringify({ claim, heardOn }),
         tools: [{ type: 'web_search' }],
         tool_choice: { type: 'web_search' },
         max_output_tokens: 1600

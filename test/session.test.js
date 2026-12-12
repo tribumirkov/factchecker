@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { frameBytes, sampleRate, SpeechBuffer } from '../server/audio.js'
-import { liveSession } from '../server/session.js'
+import { liveSession, socketLifetime } from '../server/session.js'
 import { openAIProvider, parseEvidence } from '../server/provider.js'
 
 const quiet = Buffer.alloc(frameBytes)
@@ -625,6 +625,10 @@ test('four shared claims can cross another forced cut and leave three slots for 
   assert.deepEqual(checks, ['Sales rose.', 'Profits fell.', 'Prices rose.', 'Wages fell.', ...facts])
 })
 
+test('the socket can deliver the final queued search when capture ends at the hour limit', () => {
+  assert.ok(socketLifetime > 3600000 + 12000 + 3 * 8000 + 35000 + 35000)
+})
+
 for (const ending of ['Stop', 'close', 'limit']) {
   test('six reselected claims respect five concurrent searches and ' + ending, async t => {
     const opening = 'France, Spain and Germany belong to the EU...'
@@ -644,11 +648,11 @@ for (const ending of ['Stop', 'close', 'limit']) {
     const session = liveSession({
       transcribe: async () => parts.shift(),
       select: async text => ({ claims: text.includes('A rose') ? [...held, ...fresh] : held, unfinished: '' }),
-      verify: async claim => { calls.push(claim); return gate.promise }
+      verify: async (_claim, _signal, heardOn) => { calls.push(heardOn); return gate.promise }
     }, event => events.push(event), kind => {
       if (kind !== 'research') return true
       return ++charges < 6 || ending !== 'limit'
-    })
+    }, Date.parse('2026-02-28T23:59:50Z'))
     t.after(() => session.close())
     const speak = microphone(t, session)
     speak(160, 0)
@@ -657,6 +661,7 @@ for (const ending of ['Stop', 'close', 'limit']) {
     session.stop()
     await setImmediate()
     assert.equal(calls.length, 5)
+    assert.deepEqual(calls, ['2026-02-28', '2026-02-28', '2026-02-28', '2026-03-01', '2026-03-01'])
     assert.equal(charges, 5)
     assert.equal(deadlines, 5)
     assert.equal(events.filter(event => event.type === 'claim').length, 6)
@@ -665,6 +670,7 @@ for (const ending of ['Stop', 'close', 'limit']) {
     gate.resolve(evidence)
     await setImmediate()
     assert.equal(calls.length, ending === 'Stop' ? 6 : 5)
+    assert.equal(calls.at(-1), '2026-03-01')
     assert.equal(deadlines, calls.length)
     assert.equal(charges, ending === 'close' ? 5 : 6)
     if (ending !== 'close') {

@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { configuredAccounts, json } from './accounts.js'
 import { frameBytes } from './audio.js'
 import { openAIProvider } from './provider.js'
-import { liveSession } from './session.js'
+import { liveSession, socketLifetime } from './session.js'
 import { listeningId } from './store.js'
 import { createSummaryHandler, isLoopback } from './summary.js'
 
@@ -118,9 +118,9 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
         connection.send(JSON.stringify(event))
         if (event.type === 'done') connection.close()
       }
-      const session = liveSession(provider, send, debit)
+      const session = liveSession(provider, send, debit, started)
       const expiry = member && setTimeout(() => connection.terminate(),
-        Math.min(member.expires - Date.now(), 61 * 60 * 1000))
+        Math.min(member.expires, started + socketLifetime) - Date.now())
       connection.on('error', () => connection.terminate())
       connection.once('close', () => {
         clearTimeout(expiry)

@@ -60,7 +60,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   const { claims, ready } = await provider.select(text, context, signal)
   assert.equal(ready, false, 'a fabricated excerpt prevents early release')
   assert.deepEqual(claims, [{ excerpt, claim }])
-  const result = await provider.verify(claim, signal)
+  const result = await provider.verify(claim, signal, '2026-03-01')
 
   const [transcription, selection, research] = calls
   assert.equal(transcription.url, 'https://api.openai.com/v1/audio/transcriptions')
@@ -75,6 +75,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.match(researchBody.instructions, /can sometimes/i)
   assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
   assert.equal(JSON.parse(researchBody.input).claim, claim)
+  assert.equal(JSON.parse(researchBody.input).heardOn, '2026-03-01')
   assert.equal(research.body.includes('Opening remarks.'), false)
   for (const call of calls) {
     assert.equal(call.headers.Authorization, 'Bearer synthetic-provider-credential')
