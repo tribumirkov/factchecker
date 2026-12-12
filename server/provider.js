@@ -146,9 +146,9 @@ export function openAIProvider(apiKey) {
     },
 
     async select(transcript, previous, signal) {
-      // A trailing ellipsis can make a complete thought look unfinished to the selector.
-      // Hide only the pause and keep the original text for any carry into the next turn.
-      const current = transcript.replace(/(?:\.{3,}|…+)$/u, '').trimEnd()
+      // Hide a pause after a word, but keep numeric notation such as 0.999...
+      // Any unfinished tail must still be a suffix of the original transcript.
+      const current = transcript.replace(/(^|[\p{L}\p{M}])\s*(?:\.{3,}|…+)$/u, '$1')
       if (!current) return { claims: [], unfinished: '', ready: false }
       const response = await request('responses', {
         model: 'gpt-4.1-mini',

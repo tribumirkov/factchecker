@@ -18,7 +18,7 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     assert.ok(claims[0].excerpt.includes('I heard'))
     const { claim } = claims[0]
     assert.doesNotMatch(claim, /heard/i)
-    for (const detail of [/lakes?/i, /can|may/i, /sometimes|occasionally/i, /pink or red/i, /Australia/i]) {
+    for (const detail of [/lakes?/i, /\b(can|may)\b/i, /sometimes|occasionally/i, /pink or red|red or pink/i, /Australia/i]) {
       assert.match(claim, detail)
     }
   })
@@ -33,8 +33,10 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     const report = 'I heard the weather bureau reported yesterday that hail fell in Madrid.'
     const { claims } = await select(report)
     assert.equal(claims.length, 1)
-    for (const text of [claims[0].excerpt, claims[0].claim]) {
-      assert.match(text, /weather bureau.*yesterday.*hail.*Madrid/i)
+    const { excerpt, claim } = claims[0]
+    assert.match(excerpt, /weather bureau.*yesterday.*hail.*Madrid/i)
+    for (const detail of [/weather bureau/i, /report/i, /yesterday/i, /hail/i, /Madrid/i]) {
+      assert.match(claim, detail)
     }
   })
 

@@ -90,11 +90,15 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const complete = 'I heard lakes can sometimes look pink in Australia'
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
   const fragment = 'I heard it can sometimes'
+  const decimals = ['One equals 0.999...', 'A third is 0,333…']
   const cases = [
     { current: complete, ending: '...', claims: [fact], unfinished: '' },
     { current: complete + '. ' + fragment, ending: ' …', claims: [fact], unfinished: fragment },
     { current: fragment, ending: '...', claims: [], unfinished: fragment },
-    { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' }
+    { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' },
+    ...decimals.map(current => ({
+      current, ending: '', claims: [{ excerpt: current, claim: current }], unfinished: ''
+    }))
   ]
   const responses = cases.values()
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
