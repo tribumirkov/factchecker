@@ -1,4 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
+import { Conversation } from './context.js'
 import { claimKey, endsInPause, excerptStart } from './provider.js'
 
 const transcriptionTimeout = 12000
@@ -59,7 +60,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
   let done = false
   let inFlight = 0
   let claimNumber = 0
-  let previous = ''
+  const conversation = new Conversation()
   let unfinished
   let preview
   let receivedFrames = 0
@@ -73,7 +74,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
 
   function clearContext() {
     preview = undefined
-    previous = ''
+    conversation.clear()
     unfinished = undefined
     issued.clear()
     seen.clear()
@@ -125,7 +126,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
     return false
   }
 
-  function check({ claim, excerpt, followUpTo }, atMs) {
+  function check({ claim, excerpt, followUpTo, context = [] }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
       discard()
@@ -137,10 +138,16 @@ export function liveSession(provider, send, debit, connected = () => true) {
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     const id = String(++claimNumber)
     const card = { type: 'claim', id, excerpt, atMs }
-    // A retry can repeat just the fragment, without a new correction or parent ID.
-    if (followUpTo || issued.get(key)?.isFollowUp) card.followUp = claim
+    // Keep retries tied to the same interpretation even if only a fragment is repeated.
+    const retry = issued.get(key)
+    const parent = followUpTo && Array.from(issued.values()).find(item => item.id === followUpTo)
+    const scope = { ...retry?.scope, excerpt }
+    if (context.length && !scope.context) scope.context = context
+    if (parent) scope.priorClaim = parent.claim
+    if (scope.priorClaim) card.followUp = claim
+    else if (scope.context && excerpt !== claim) card.interpretation = claim
     send(card)
-    issued.set(key, { id, claim, excerpt, isFollowUp: Boolean(card.followUp) })
+    issued.set(key, { id, claim, excerpt, scope })
     if (inFlight >= maxResearchInFlight) {
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -153,7 +160,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
     const heardOn = new Date(started + atMs).toISOString().slice(0, 10)
-    provider.verify(claim, AbortSignal.any([research.signal, deadline]), heardOn)
+    provider.verify(claim, AbortSignal.any([research.signal, deadline]), heardOn, scope)
       .then(result => {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
       })
@@ -191,7 +198,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
     }
     const current = parts.map(part => part.text).join(' ')
     // A missing span could change the meaning of either side of the gap.
-    if (texts.some(text => !text)) return { current, gap: true }
+    if (texts.some(text => !text)) return { gap: true, current: texts.slice(texts.findLastIndex(t => !t) + 1).join(' ') }
     try {
       if (draft) draft.selecting = true
       const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
@@ -202,20 +209,23 @@ export function liveSession(provider, send, debit, connected = () => true) {
         const { start, end } = unfinished.slot
         held = { length, start, end: Math.min(end, length) }
       }
-      const { claims, repeat, ready, unfinished: tail } = await provider.select(current, previous,
+      const { claims, repeat, ready, background, unfinished: tail } = await provider.select(current, conversation.before(current),
         AbortSignal.any([signal, AbortSignal.timeout(selectionTimeout)]), cards, held)
       const candidates = repeat ? [...claims, repeat] : claims
       const spans = inSpeechOrder(current.slice(0, current.length - tail.length), candidates,
         3 + Number(Boolean(held)) + Number(Boolean(repeat)))
-      const selection = { spans, unfinished: tail, ready: ready && spans.length > 0 && spans.length === candidates.length }
+      const selection = { spans, background, unfinished: tail, ready: ready && spans.length > 0 && spans.length === candidates.length }
       return { current, parts, selection, held }
     } catch {
       return { current, failed: true }
     }
   }
 
-  function appendContext(text) {
-    if (text) previous = previous ? previous + '\n' + text : text
+  function breakContext() {
+    unfinished = undefined
+    issued.clear()
+    conversation.clear()
+    conversation.add('[missing audio]')
   }
 
   // At a clip limit the selector may already have a complete claim even though
@@ -228,18 +238,18 @@ export function liveSession(provider, send, debit, connected = () => true) {
       nextAtMs = pending[0]?.atMs ?? speech.activeSinceMs ?? (stopped ? Infinity : receivedFrames * frameMs)
     }
     if (nextAtMs - unfinished.endMs < unfinished.waitMs) return
-    const { check: { claim, atMs }, text } = unfinished
+    const { check: { claim, atMs }, text, background } = unfinished
     unfinished = undefined
-    appendContext(text)
+    conversation.add(text, background)
     if (!capture.signal.aborted) check(claim, atMs)
   }
 
   function commit({ current, parts, selection, failed, held, gap }, forcedEndMs) {
-    if (gap) issued.clear()
+    if (gap) breakContext()
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     unfinished = undefined
     if (!selection) {
-      appendContext(current.trimEnd())
+      conversation.add(current.trimEnd())
       return
     }
     const { spans } = selection
@@ -256,7 +266,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
         split = last.start - prefix.replace(/^\s*(?:—|…|\.\.\.)?\s*/u, '').length
       }
     }
-    appendContext(current.slice(0, split).trimEnd())
+    conversation.add(current.slice(0, split).trimEnd(), selection.background)
 
     // A turn may contain several separate claims. Date each at its first spoken part.
     function position(index) {
@@ -270,7 +280,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
       const { i, offset } = position(split)
       const tail = parts.slice(i)
       tail[0] = { ...tail[0], text: tail[0].text.slice(offset) }
-      unfinished = { text: current.slice(split), parts: tail }
+      unfinished = { text: current.slice(split), parts: tail, background: selection.background }
       if (selection.unfinished && held?.end > split) {
         // A missing qualifier reopens a claim. Retain its slot but never
         // release the earlier, incomplete reading for research.
@@ -300,10 +310,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
           releasePausedClaims(gapAtMs)
           if (short && !unfinished) continue
           if (short) send({ type: 'notice', message: 'A short speech fragment could not be transcribed.' })
-          if (unfinished) appendContext(unfinished.text)
-          unfinished = undefined
-          issued.clear()
-          appendContext('[missing audio]')
+          breakContext()
           continue
         }
         try {

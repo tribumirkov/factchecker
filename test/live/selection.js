@@ -5,9 +5,9 @@ import { openAIProvider } from '../../server/provider.js'
 // Keep paid model calls out of automatic test discovery and the offline suite.
 describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, () => {
   const provider = openAIProvider(process.env.OPENAI_API_KEY)
-  function select(text) {
+  function select(text, previous = '', issued = []) {
     assert.ok(process.env.OPENAI_API_KEY, 'Set OPENAI_API_KEY for the live selection check')
-    return provider.select(text, '', AbortSignal.timeout(8000))
+    return provider.select(text, previous, AbortSignal.timeout(8000), issued)
   }
 
   test('an indirect observation with a trailing pause keeps its scope', async () => {
@@ -28,6 +28,27 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     const { claims } = await select('Bananas are berries.')
     assert.equal(claims.length, 1)
     assert.match(claims[0].claim, /berries/i)
+  })
+
+  test('a pronoun and a location come from different earlier turns', async () => {
+    const previous = 'For our discussion today, here means Australia.\nWe are talking about salt lakes.\nThank you.'
+    const { claims } = await select('I heard they can look pink or red here...', previous)
+    assert.equal(claims.length, 1)
+    for (const detail of [/salt lakes/i, /Australia/i]) {
+      assert.match(claims[0].claim, detail)
+      assert.match(claims[0].context.join(' '), detail)
+    }
+    assert.doesNotMatch(claims[0].context.join(' '), /Thank you/i)
+  })
+
+  test('a late location updates a visible observation', async () => {
+    const claim = 'Lakes can sometimes look pink or red.'
+    const { claims } = await select('Here in Australia.', 'I heard lakes can sometimes look pink or red.', [{ id: '1', claim }])
+    assert.equal(claims.length, 1)
+    assert.equal(claims[0].followUpTo, '1')
+    for (const detail of [/lakes?/i, /sometimes|occasionally/i, /pink or red|red or pink/i, /Australia/i]) {
+      assert.match(claims[0].claim, detail)
+    }
   })
 
   test('an unnamed source stays in the excerpt after transcription adds a period', async () => {

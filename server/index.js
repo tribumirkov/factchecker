@@ -111,7 +111,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           try {
             listening ??= listeningId(session.startedAt)
             accounts.store.save(member.owner, session.startedAt + claim.atMs, claim.excerpt,
-              { ...event, followUp: claim.followUp }, listening, Number(claim.id))
+              { ...event, followUp: claim.followUp, interpretation: claim.interpretation }, listening, Number(claim.id))
           } catch {
             connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
           }

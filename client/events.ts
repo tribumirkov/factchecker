@@ -1,6 +1,6 @@
 export type Status = 'supported' | 'contradicted' | 'unclear' | 'unavailable'
 export type Source = { title: string; url: string; offset: number }
-export type ClaimText = { excerpt: string; followUp?: string | null }
+export type ClaimText = { excerpt: string; followUp?: string | null; interpretation?: string | null }
 export type SessionEvent =
   | { type: 'ready' | 'stopped' | 'done' }
   | { type: 'notice'; message: string }

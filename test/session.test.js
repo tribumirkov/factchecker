@@ -199,7 +199,7 @@ test('skipped audio breaks context after the queued turns have finished', async 
   speak(9, 25)
   await setImmediate()
   assert.deepEqual(calls.map(call => call.issued.length), [0, 1, 2, 0])
-  assert.equal(calls.at(-1).previous, 'Claim 1\nClaim 2\nClaim 3\n[missing audio]')
+  assert.equal(calls.at(-1).previous, '[missing audio]')
 })
 
 test('a card blocked by busy researchers is available for a later correction', async t => {
@@ -451,7 +451,7 @@ test('a failed transcription breaks a continuation without losing the rest of th
   }
   assert.equal(calls.length, 3)
   assert.deepEqual(calls.at(-1), {
-    previous: opening + '\n' + fragment + ' [missing audio]', current: 'There are 30 districts.'
+    previous: '[missing audio]', current: 'There are 30 districts.'
   })
   assert.deepEqual(checks, ['There are 30 districts.'])
 })
@@ -1189,4 +1189,49 @@ test('a slow selection honors a full pause before a queued missing transcript', 
   first.resolve(selected('The party won 80%...'))
   await setImmediate()
   assert.deepEqual(checks, ['The party won 80%...'])
+})
+
+test('an indirect observation keeps earlier scope, with a later clarification linked past an aside', async t => {
+  const setting = 'Here means Australia.'
+  const opening = 'I heard salt lakes can sometimes look pink or red...'
+  const ending = 'here.'
+  const aside = 'The museum opened in 2002.'
+  const correction = 'For the lakes, I meant Western Australia.'
+  const scoped = 'Salt lakes can sometimes look pink or red in Australia.'
+  const qualified = scoped.replace('Australia', 'Western Australia')
+  const parts = [setting, opening, ending, aside, correction]
+  const events = []
+  const requests = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, previous, _signal, issued) => {
+      if (current === setting) return { claims: [], unfinished: '', background: [setting] }
+      if (current === opening) return { ...selected(opening), ready: false }
+      if (current === aside) return selected(aside)
+      if (current === correction) {
+        const parent = issued.find(item => item.claim === scoped)
+        return { claims: [{ excerpt: current, claim: qualified, followUpTo: parent.id }], unfinished: '' }
+      }
+      return { claims: [{ excerpt: current, claim: scoped, context: [previous] }], unfinished: '' }
+    },
+    verify: async (claim, _signal, _date, scope) => { requests.push({ claim, ...scope }); return evidence }
+  }, e => { if (e.type === 'claim') events.push(e) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (const silence of [25, 10, 25, 25, 25]) {
+    speak(9, silence)
+    await setImmediate()
+  }
+  session.stop()
+  const combined = opening + ' ' + ending
+  assert.deepEqual(requests, [
+    { claim: scoped, excerpt: combined, context: [setting] },
+    { claim: aside, excerpt: aside },
+    { claim: qualified, excerpt: correction, priorClaim: scoped }
+  ])
+  assert.equal(events[0].interpretation, scoped)
+  assert.equal(events[0].excerpt, combined)
+  assert.equal(events[1].interpretation, undefined)
+  assert.equal(events[2].followUp, qualified)
+  assert.equal(events[2].excerpt, correction)
 })

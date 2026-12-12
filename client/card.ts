@@ -5,20 +5,21 @@ const labels: Record<Status, string> = {
   supported: '✓ Supported', contradicted: '✕ Contradicted', unclear: '? Unclear', unavailable: 'Couldn’t check'
 }
 
-function statement({ excerpt, followUp }: ClaimText) {
+function statement({ excerpt, followUp, interpretation }: ClaimText) {
   const quote = document.createElement('blockquote')
   quote.dir = 'auto'
   quote.textContent = '“' + excerpt + '”'
-  if (!followUp) return quote
+  const meaning = followUp ?? interpretation
+  if (!meaning) return quote
 
   // Only the new words are a quotation. The complete assertion is a paraphrase.
   const group = document.createElement('div')
   group.className = 'follow-up'
   const label = document.createElement('span')
-  label.textContent = 'Follow-up'
+  label.textContent = followUp ? 'Follow-up' : 'In context'
   const claim = document.createElement('p')
   claim.dir = 'auto'
-  claim.textContent = followUp
+  claim.textContent = meaning
   group.append(label, claim, quote)
   return group
 }
@@ -91,5 +92,5 @@ export function claimCard(text: ClaimText, atMs: number, saved = false) {
     item.append(details)
   }
 
-  return { item, verdict, finish, excerpt: text.excerpt, followUp: text.followUp }
+  return { item, verdict, finish, excerpt: text.excerpt, followUp: text.followUp, interpretation: text.interpretation }
 }
