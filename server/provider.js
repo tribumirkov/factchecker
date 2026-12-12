@@ -235,7 +235,7 @@ export function openAIProvider(apiKey) {
       const hesitation = accepted.some(item => {
         if (item.paused !== true) return false
         const speech = current.slice(excerptStart(complete, item))
-        return !(ellipsis.test(speech) && /\p{N}[\p{P}\s]*$/u.test(speech))
+        return !(ellipsis.test(speech) && /\p{N}[.。]$/u.test(speech))
       })
       return {
         claims: accepted,

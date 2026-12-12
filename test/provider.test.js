@@ -162,7 +162,8 @@ test('hesitation keeps the pause open only until substantive speech resumes', as
   })
   const provider = openAIProvider('test')
   for (const text of ['Well... Sales grew 5%, um.', 'Sales grew 5%, um.', 'I heard lakes can look pink, um.',
-    'Sales grew 5%... um.', 'Sales grew 5%… uh.', 'Sales grew 5%... 嗯。', 'Sales grew 5%... euh.']) {
+    'Sales grew 5%... um.', 'Sales grew 5%… uh.', 'Sales grew 5%... 嗯。', 'Sales grew 5%... euh.',
+    'Sales grew 5%—', 'Sales... grew 5%—', 'Sales... grew 5%,']) {
     const paused = await provider.select(text, '')
     assert.equal(paused.ready, false)
   }

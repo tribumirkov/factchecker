@@ -522,6 +522,33 @@ test('a skipped clip breaks a pending continuation before another clip arrives',
   assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
 })
 
+for (const frames of [80, 160]) {
+  test('a clipped word after ' + frames + ' frames invalidates only the adjacent ready assertion', async t => {
+    const first = 'France is in Europe.'
+    const last = 'Attendance reached ninety.'
+    const parts = frames === 80 ? [first + ' ' + last] : [first, last]
+    const checks = []
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async text => ({
+        claims: [first.replace(/\.$/u, ''), last].filter(excerpt => text.includes(excerpt))
+          .map(excerpt => ({ excerpt, claim: excerpt, paused: false, occurrence: 1 })),
+        ready: true, unfinished: ''
+      }),
+      verify: async claim => { checks.push(claim); return evidence }
+    }, () => {})
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    speak(frames, 0)
+    await setImmediate()
+    speak(2, 7)
+    await setImmediate()
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(checks, ['France is in Europe'])
+  })
+}
+
 test('a short lost qualification prevents checking an unready assertion ending in a period', async t => {
   const checks = []
   const session = liveSession({

@@ -16,7 +16,7 @@ function locateClaims(text, selection, atLimit) {
     return { claim, start, end: start + claim.excerpt.length }
   }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
   let split = text.length
-  if (atLimit && !selection.unfinished && (selection.ready === false || endsInPause(text))) {
+  if (atLimit && !selection.unfinished) {
     // First group overlapping quotes. Then carry their uncommitted sentence
     // so a short excerpt cannot split off a qualification, range or prefix.
     for (let i = spans.length - 1; i >= 0; i--) {
@@ -187,7 +187,7 @@ export function liveSession(provider, send, debit) {
       if (handling) return
       nextAtMs = pending[0]?.atMs ?? speech.activeSinceMs ?? (stopped ? Infinity : receivedFrames * frameMs)
     }
-    if (nextAtMs - unfinished.endMs < pauseMs) return
+    if (nextAtMs - unfinished.endMs < unfinished.waitMs) return
     const { checks, text } = unfinished
     unfinished = undefined
     appendContext(text)
@@ -224,6 +224,9 @@ export function liveSession(provider, send, debit) {
       if (!selection.unfinished) {
         unfinished.checks = []
         unfinished.endMs = forcedEndMs
+        // Even a ready assertion can end mid-word at the size limit.
+        // Wait for the same minimum quiet as an ordinary preview.
+        unfinished.waitMs = selection.ready && !endsInPause(current) ? quietMs : pauseMs
       }
     }
     for (const { claim, start } of spans) {
