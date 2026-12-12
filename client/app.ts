@@ -65,7 +65,7 @@ function render() {
     connecting: 'Starting…',
     live: 'Listening for claims',
     sample: 'Town hall sample',
-    review: finished ? 'No claims captured' : 'Finishing checks'
+    review: finished ? 'No claims captured' : 'Microphone off'
   }[mode]
   byId('empty-copy').textContent = {
     idle: login ? 'Sign in to check a public talk as it happens and keep the evidence in your history.'
@@ -74,7 +74,7 @@ function render() {
     live: 'Checkable statements will appear here as the speaker talks.',
     sample: 'Watch checks appear from a sample public talk.',
     review: finished ? 'You can start another session at any time.'
-      : 'The microphone is off. We’re checking the last words we heard.'
+      : 'We’re checking the last words we heard.'
   }[mode]
   let note = ''
   if (mode === 'live') note = 'Microphone on · Keep this screen open.'
