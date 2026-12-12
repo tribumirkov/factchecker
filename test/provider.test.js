@@ -29,7 +29,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
       status: 'completed',
       output: [{ type: 'message', content: [{
         type: 'output_text',
-        text: JSON.stringify({ claims: [{ excerpt, claim }, { excerpt: 'Invented excerpt', claim }] })
+        text: JSON.stringify({ unfinished: '', claims: [{ excerpt, claim }, { excerpt: 'Invented excerpt', claim }] })
       }] }]
     })
   })
@@ -37,7 +37,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   const provider = openAIProvider('synthetic-provider-credential')
   const signal = new AbortController().signal
   const text = await provider.transcribe(Buffer.from('synthetic wav'), signal)
-  const claims = await provider.select(text, 'Opening remarks.', signal)
+  const { claims } = await provider.select(text, 'Opening remarks.', signal)
   assert.deepEqual(claims, [{ excerpt, claim }])
   const result = await provider.verify(claim, signal)
 
@@ -61,4 +61,21 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(result.status, 'supported')
   assert.equal(result.sources[0].url, 'https://www.house.gov/the-house-explained')
   assert.equal(JSON.stringify(result).includes('synthetic-provider-credential'), false)
+})
+
+test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
+  const current = 'The school is open. Costs fell by'
+  const complete = { excerpt: 'The school is open.', claim: 'The school is open.' }
+  const premature = { excerpt: 'Costs fell', claim: 'Costs fell.' }
+  const answers = [
+    { claims: [complete, premature], unfinished: 'Costs fell by' },
+    { claims: [], unfinished: 'Unspoken words' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answers.shift()) }] }]
+  }))
+  const provider = openAIProvider('test')
+  assert.deepEqual(await provider.select(current, ''), { claims: [complete], unfinished: 'Costs fell by' })
+  await assert.rejects(provider.select(current, ''), /Invalid claim selection/)
 })
