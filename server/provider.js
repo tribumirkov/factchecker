@@ -80,7 +80,7 @@ Input "I heard some flowers can sometimes turn blue or pink in acidic soil..."
 Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","occurrence":1}],"unfinished":"","ready":false}`
 
 export function endsInPause(text) {
-  return /(?:\.{3}|…)$/u.test(text)
+  return /(?:\.\s*\.\s*\.|…\s*\.?)\s*$/u.test(text)
 }
 
 // Keep the occurrence tied to the exact quote through filtering, sorting and

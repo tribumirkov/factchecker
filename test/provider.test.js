@@ -91,7 +91,7 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
   const fragment = 'I heard it can sometimes …'
   const pauses = [
-    'The tax rate rose by 5%...', 'The law passed in 2024 …',
+    'The tax rate rose by 5%...', 'The law passed in 2024 …', 'Production fell. . .', 'Production fell….',
     'One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…',
     '2 = 1 + 1/2 + 1/4 + …', 'In hexadecimal, 1 = 0.FFFF…',
     'One equals zero point nine nine nine...'

@@ -270,6 +270,9 @@ for (const [opening, excerpts, carry] of [
   ['<5% recovered...', ['5% recovered']],
   ['≥ €12 was paid...', ['12 was paid']],
   ['2/3 voted...', ['3 voted']],
+  ['2 / 3 voted...', ['3 voted']],
+  ['5–10% recovered...', ['10% recovered']],
+  ['5%-10% recovered...', ['10% recovered']],
   ['هل رويترز أعلنت أمس عن 30 حالة؟ ورويترز أعلنت أمس عن 30 حالة، آه…',
     ['رويترز أعلنت أمس عن 30 حالة'], 'ورويترز أعلنت أمس عن 30 حالة، آه…']
 ]) {
@@ -281,7 +284,7 @@ for (const [opening, excerpts, carry] of [
       transcribe: async () => parts.shift(),
       select: async text => {
         calls.push(text)
-        if (calls.length > 1) return selected(text)
+        if (calls.length > 1) return selected(text.replace(/^Thank you /u, ''))
         return {
           claims: excerpts.map((excerpt, i) => ({ excerpt, claim: 'Check ' + i, paused: i === excerpts.length - 1 })),
           ready: false, unfinished: ''
@@ -297,6 +300,9 @@ for (const [opening, excerpts, carry] of [
     speak(10, 0)
     session.stop()
     await setImmediate()
+    // At clip joins a stripped full stop can put the greeting in the same
+    // sentence. The selector still has all the words to quote the full claim.
+    assert.equal(calls.at(-1), (carry ?? 'Thank you ' + opening) + ' in 2021.')
     assert.deepEqual(checks, [(carry ?? opening) + ' in 2021.'])
   })
 }
@@ -305,7 +311,12 @@ for (const { parts, claims, held, released, times } of [
   {
     parts: ['Thank you.', 'Non-', 'smokers lived longer...'],
     claims: [{ excerpt: 'smokers lived longer', claim: 'Non-smokers lived longer.', paused: true }],
-    held: 'Non- smokers lived longer...', released: 0, times: [2400]
+    held: 'Thank you Non- smokers lived longer...', released: 0, times: [2400]
+  },
+  {
+    parts: ['Thank you.', 'Non', '-smokers lived longer...'],
+    claims: [{ excerpt: 'smokers lived longer', claim: 'Non-smokers lived longer.', paused: true }],
+    held: 'Thank you Non -smokers lived longer...', released: 0, times: [2400]
   },
   {
     parts: ['Thank', 'you.', 'Chile produces copper—Brazil produces coffee...'],
@@ -321,7 +332,7 @@ for (const { parts, claims, held, released, times } of [
       { excerpt: 'It grew 5%', occurrence: 1, claim: 'Rome grew 5%.', paused: true },
       { excerpt: 'It grew 5%', occurrence: 2, claim: 'Paris grew 5%.', paused: true }
     ],
-    held: 'It grew 5%...', released: 1, times: [0, 2400]
+    held: 'Next, Paris: It grew 5%...', released: 1, times: [0, 2400]
   },
   {
     parts: ['Imports and exports rose 5%?', 'Yes,', 'Imports and exports rose 5%...'],
@@ -329,7 +340,7 @@ for (const { parts, claims, held, released, times } of [
       { excerpt: 'Imports and exports rose 5%', occurrence: 2, claim: 'Imports rose 5%.', paused: false },
       { excerpt: 'exports rose 5%', occurrence: 2, claim: 'Exports rose 5%.', paused: true }
     ],
-    held: 'Imports and exports rose 5%...', released: 0, times: [2400, 2400]
+    held: 'Yes, Imports and exports rose 5%...', released: 0, times: [2400, 2400]
   },
   {
     parts: ['Paris,', 'which is in France,', 'grew 5%...'],
@@ -342,7 +353,7 @@ for (const { parts, claims, held, released, times } of [
   {
     parts: ['Thank', 'you.', 'Sales grew 5%, ...'],
     claims: [{ excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.' }],
-    held: 'Sales grew 5%, ...', released: 0, times: [2400]
+    held: 'Thank you Sales grew 5%, ...', released: 0, times: [2400]
   }
 ]) {
   test('qualifying ' + held + ' preserves the original clip positions', async t => {
@@ -487,6 +498,39 @@ test('a skipped clip breaks a pending continuation before another clip arrives',
   assert.equal(calls.at(-1).current, 'of seats.')
   assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
 })
+
+for (const ending of ['Stop', 'continuation']) {
+  test('a clipped short word breaks a paused assertion before ' + ending, async t => {
+    const calls = []
+    const checks = []
+    const parts = ['Some lakes', 'look pink. . .', 'in Australia.']
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async (current, previous) => {
+        calls.push({ current, previous })
+        return current.includes('lakes') ? selected(current) : { claims: [], unfinished: '' }
+      },
+      verify: async claim => { checks.push(claim); return evidence }
+    }, () => {})
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    speak(160, 0)
+    await setImmediate()
+    assert.deepEqual(checks, [])
+    speak(2, 0)
+    if (ending === 'continuation') {
+      speak(0, 7)
+      speak(5, 0)
+    }
+    session.stop()
+    await setImmediate()
+    assert.deepEqual(checks, [])
+    if (ending === 'continuation') {
+      assert.equal(calls.at(-1).current, 'in Australia.')
+      assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
+    } else assert.equal(calls.length, 1)
+  })
+}
 
 test('a slow selection honors silence even while later speech is still active', async t => {
   const first = Promise.withResolvers()

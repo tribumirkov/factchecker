@@ -9,21 +9,7 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
-const words = new Intl.Segmenter(undefined, { granularity: 'word' })
-
-function wordStart(segments, index) {
-  let start = segments.containing(index).index
-  // A clip join can insert a space after a prefix or operator. Preserve
-  // compounds, fractions and numeric modifiers, stopping at sentence dashes.
-  while (start > 0) {
-    let joiner = segments.containing(start - 1)
-    if (!joiner.segment.trim()) joiner = segments.containing(joiner.index - 1)
-    if (!joiner || !/^[\p{Sm}\p{Sc}\p{Pc}'’/‐‑-]+$/u.test(joiner.segment)) break
-    const before = segments.containing(joiner.index - 1)
-    start = before?.isWordLike ? before.index : joiner.index
-  }
-  return start
-}
+const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
@@ -33,8 +19,8 @@ function locateClaims(text, selection, atLimit) {
   }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
   let split = text.length
   if (atLimit && !selection.unfinished && endsInPause(text)) {
-    // Resolve overlap using the actual quotes before expanding the carried
-    // word. A prefix cannot pull an independent earlier quote into the pause.
+    // First group overlapping quotes. Then carry their uncommitted sentence
+    // so a short excerpt cannot split off a qualification, range or prefix.
     for (let i = spans.length - 1; i >= 0; i--) {
       const { claim, start, end } = spans[i]
       const final = end > spans.at(-1).start
@@ -44,7 +30,12 @@ function locateClaims(text, selection, atLimit) {
     }
     if (split < text.length) {
       const previousEnd = Math.max(0, ...spans.filter(span => span.end <= split).map(span => span.end))
-      split = Math.max(previousEnd, wordStart(words.segment(text), split))
+      const sentence = sentences.segment(text).containing(split)
+      const boundary = Math.max(previousEnd, sentence.index)
+      const gap = text.slice(boundary, split)
+      split -= boundary === previousEnd && previousEnd > 0
+        ? gap.replace(/^\s*—?\s*/u, '').length
+        : gap.trimStart().length
     }
   }
   return { spans, split }
@@ -301,8 +292,10 @@ export function liveSession(provider, send, debit) {
   }
 
   function transcribe(segment) {
-    if (waiting >= maxTranscriptsWaiting) {
-      send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
+    if (segment.missing || waiting >= maxTranscriptsWaiting) {
+      send({ type: 'notice', message: segment.missing
+        ? 'A short speech fragment could not be transcribed.'
+        : 'Some speech was skipped while transcription caught up.' })
       flush(pending.at(-1)?.endMs)
       // Process the break in speech order, including when a selection is in flight.
       if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs })

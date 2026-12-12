@@ -15,6 +15,7 @@ export class SpeechBuffer {
   #quiet = 0
   #start = 0
   #framesSeen = 0
+  #lastEnd
 
   get active() { return this.#frames.length > 0 }
   get activeSinceMs() { return this.active ? this.#start : undefined }
@@ -48,17 +49,22 @@ export class SpeechBuffer {
   }
 
   finish() {
+    // A size cut can leave the end of a word in a segment too short for
+    // transcription. Distinguish that loss from an isolated noise burst.
+    const clipped = this.#voiced > 0 && this.#lastEnd !== undefined && this.#start - this.#lastEnd < quietMs
     const segment = this.#voiced >= 3 ? {
       atMs: this.#start,
       endMs: (this.#framesSeen - this.#quiet) * frameMs,
       durationMs: this.#frames.length * frameMs,
       wav: encodeWav(this.#frames)
-    } : undefined
+    } : clipped ? { atMs: this.#start, missing: true } : undefined
     this.clear()
+    this.#lastEnd = segment?.endMs
     return segment
   }
 
   clear() {
+    this.#lastEnd = undefined
     this.#frames = []
     this.#prefix = []
     this.#voiced = 0
