@@ -34,7 +34,7 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     );`)
 
   const columns = db.prepare('PRAGMA table_info(history)').all().map(column => column.name)
-  for (const [name, type] of [['listening', 'TEXT'], ['position', 'INTEGER'], ['summary', 'TEXT'], ['followUp', 'TEXT']]) {
+  for (const [name, type] of [['listening', 'TEXT'], ['position', 'INTEGER'], ['summary', 'TEXT'], ['followUp', 'TEXT'], ['interpretation', 'TEXT']]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE history ADD COLUMN ${name} ${type}`)
   }
   // Rows written before session tracking (including after a rollback) have no reliable grouping.
@@ -48,11 +48,11 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
   const select = db.prepare('SELECT owner FROM identities WHERE subject=?')
   const insert = db.prepare('INSERT OR IGNORE INTO identities VALUES (?, ?)')
   const current = db.prepare('SELECT owner, expires FROM sessions WHERE digest=? AND expires>?')
-  const save = db.prepare(`INSERT INTO history(owner, heard, excerpt, status, explanation, sources, listening, position, followUp)
-    VALUES(?,?,?,?,?,?,?,?,?)`)
+  const save = db.prepare(`INSERT INTO history(owner, heard, excerpt, status, explanation, sources, listening, position, followUp, interpretation)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`)
   const recent = db.prepare(`SELECT DISTINCT listening FROM history
     WHERE owner=? AND listening<? ORDER BY listening DESC LIMIT 26`)
-  const sessionChecks = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources, listening, position, summary, followUp
+  const sessionChecks = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources, listening, position, summary, followUp, interpretation
     FROM history WHERE owner=? AND listening=? ORDER BY heard, position`)
 
   return {
@@ -77,9 +77,9 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     revoke(digest) {
       db.prepare('DELETE FROM sessions WHERE digest=?').run(digest)
     },
-    save(owner, heard, excerpt, { status, explanation, sources, followUp = null }, listening = listeningId(heard), position = 0) {
+    save(owner, heard, excerpt, { status, explanation, sources, followUp = null, interpretation = null }, listening = listeningId(heard), position = 0) {
       if (status === 'unavailable') return
-      save.run(owner, heard, excerpt, status, explanation, JSON.stringify(sources), listening, position, followUp)
+      save.run(owner, heard, excerpt, status, explanation, JSON.stringify(sources), listening, position, followUp, interpretation)
     },
     history(owner, before = 'Z') {
       const rows = recent.all(owner, before)

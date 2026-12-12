@@ -154,7 +154,7 @@ function setResult(event: Extract<SessionEvent, { type: 'result' }>) {
     const { status, explanation, sources } = event
     void saveLocalCheck({
       listening, position: Number(event.id), heard: card.heard, excerpt: card.excerpt,
-      followUp: card.followUp, status, explanation, sources
+      followUp: card.followUp, interpretation: card.interpretation, status, explanation, sources
     }).catch(() => {
       if (current === generation) say('A check could not be saved to this browser’s history.')
     })

@@ -62,7 +62,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   const { claims, ready } = await provider.select(text, context, signal)
   assert.equal(ready, false, 'a fabricated excerpt prevents early release')
   assert.deepEqual(claims, [{ excerpt, claim, followUpTo: '' }])
-  const result = await provider.verify(claim, signal)
+  const result = await provider.verify(claim, signal, '2026-03-01')
 
   const [transcription, selection, research] = calls
   assert.equal(transcription.url, 'https://api.openai.com/v1/audio/transcriptions')
@@ -74,6 +74,8 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: context, issued: [] })
   const researchBody = JSON.parse(research.body)
   assert.equal(researchBody.store, false)
+  assert.match(researchBody.instructions, /can sometimes/i)
+  assert.equal(JSON.parse(researchBody.input).heardOn, '2026-03-01')
   assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
   assert.equal(JSON.parse(researchBody.input).claim, claim)
   assert.equal(research.body.includes('Opening remarks.'), false)
@@ -162,4 +164,187 @@ test('only a failed card ID can be retried, and its original research assertion 
   answers.push({ ...retry, excerpt: correction, claim: original, retry: false })
   assert.deepEqual(await provider.select(correction, original, undefined, issued),
     { ready: false, unfinished: '', claims: [] })
+})
+
+const independent = item => ({ followUpTo: '', ...item })
+const selectionText = result => JSON.stringify({
+  ...result, claims: result.claims.map(item => ({ retry: false, ...independent(item) }))
+})
+
+test('a trailing pause leaves the words intact and preserves an exact unfinished suffix', async t => {
+  const provider = openAIProvider('test')
+  const complete = 'I heard lakes can sometimes look pink in Australia'
+  const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
+  const fragment = 'I heard it can sometimes …'
+  const pauses = [
+    'The tax rate rose by 5%...', 'The law passed in 2024 …', 'Production fell. . .', 'Production fell….',
+    '売上が5%増えた……。', 'Production fell…”)',
+    'One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…',
+    '2 = 1 + 1/2 + 1/4 + …', 'In hexadecimal, 1 = 0.FFFF…',
+    'One equals zero point nine nine nine...'
+  ]
+  const cases = [
+    { current: complete, claims: [fact], unfinished: '', ready: true },
+    { current: complete + '...', claims: [fact], unfinished: '' },
+    { current: complete + '…', claims: [fact], unfinished: '' },
+    { current: complete + '. ' + fragment, claims: [fact], unfinished: fragment },
+    { current: fragment, claims: [], unfinished: fragment },
+    { current: 'Can lakes look pink?', claims: [], unfinished: '' },
+    ...pauses.map(current => ({ current, claims: [{ excerpt: current, claim: current }], unfinished: '' }))
+  ]
+  const responses = cases.values()
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { current, claims, unfinished } = responses.next().value
+    const request = JSON.parse(body)
+    assert.equal(JSON.parse(request.input).current, current)
+    assert.equal(request.temperature, 0)
+    assert.match(request.instructions, /everyday and\s+scientific/i)
+    assert.match(request.instructions, /I heard/)
+    assert.doesNotMatch(request.instructions, /consequential|prefer numbers/i)
+    const text = selectionText({ ready: !unfinished && claims.length > 0, claims, unfinished })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  for (const { current, claims, unfinished, ready = false } of cases) {
+    const result = await provider.select(current, '')
+    assert.deepEqual(result.claims, claims.map(independent))
+    assert.equal(result.unfinished, unfinished)
+    assert.equal(result.ready, ready)
+  }
+  assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
+})
+
+test('the selector can identify omitted hesitation in any script', async t => {
+  const current = '产量增长了80%，嗯…'
+  const claim = { excerpt: '产量增长了80%', claim: '产量增长了80%。', occurrence: 1, paused: true }
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    const item = request.text.format.schema.properties.claims.items
+    assert.ok(item.required.includes('paused') && item.required.includes('occurrence'))
+    assert.equal(JSON.parse(request.input).current, current)
+    const invalid = { excerpt: 'Not spoken', claim: 'Not spoken' }
+    const text = selectionText({ ready: true, claims: [invalid, claim], unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(current, '')
+  assert.deepEqual(result, { claims: [independent(claim)], ready: false, unfinished: '' })
+})
+
+test('hesitation keeps the pause open only until substantive speech resumes', async t => {
+  const prefix = 'Sales grew 5%'
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    assert.ok(request.text.format.schema.properties.claims.items.required.includes('paused'))
+    const { current } = JSON.parse(request.input)
+    const excerpt = current.endsWith('um.') && current.includes(prefix) ? prefix : current
+    const claims = [{ excerpt, claim: excerpt, occurrence: 1, paused: !current.endsWith('in Berlin.') }]
+    const text = selectionText({ claims, ready: true, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const provider = openAIProvider('test')
+  for (const text of ['Well... Sales grew 5%, um.', 'Sales grew 5%, um.', 'I heard lakes can look pink, um.',
+    'Sales grew 5%... um.', 'Sales grew 5%… uh.', 'Sales grew 5%... 嗯。', 'Sales grew 5%... euh.',
+    'Sales grew 5%—', 'Sales... grew 5%—', 'Sales... grew 5%,']) {
+    const paused = await provider.select(text, '')
+    assert.equal(paused.ready, false)
+  }
+  for (const ending of ['... in 2021.', '... in Berlin.']) {
+    const qualified = await provider.select(prefix + ending, '')
+    assert.equal(qualified.ready, true)
+  }
+})
+
+test('a rejected final excerpt leaves the surviving claim’s pause intact', async t => {
+  const valid = { excerpt: 'Sales grew 5%', claim: 'Sales grew 5%.', paused: true }
+  const invalid = { excerpt: 'Unspoken', claim: 'Unspoken.', paused: false }
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: false, claims: [valid, invalid], unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const selection = await openAIProvider('test').select('Sales grew 5%...', '')
+  assert.deepEqual(selection, { ready: false, claims: [independent(valid)], unfinished: '' })
+})
+
+test('a repeated attribution after an apostrophe keeps its final position and pause', async t => {
+  const phrase = 'OMS a annoncé hier 30 cas'
+  const fact = { excerpt: 'Paris est en France.', claim: 'Paris est en France.' }
+  const report = { excerpt: phrase, claim: phrase, occurrence: 2, paused: true }
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: false, claims: [fact, report], unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  for (const prefix of ['Est-ce que l’', 'Est-ce que ']) {
+    const current = prefix + phrase + ' ? Paris est en France. Oui, l’' + phrase + ', euh…'
+    const result = await openAIProvider('test').select(current, '')
+    assert.deepEqual(result.claims, [fact, report].map(independent))
+  }
+})
+
+test('only the first three spoken claims survive an oversized reversed response', async t => {
+  const claims = ['A rose.', 'B fell.', 'C rose.', 'D fell.'].map(excerpt => ({ excerpt, claim: excerpt, occurrence: 1 }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: true, claims: claims.toReversed(), unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(claims.map(item => item.excerpt).join(' '), '')
+  assert.deepEqual(result.claims, claims.slice(0, 3).map(independent))
+  assert.equal(result.ready, false)
+})
+
+test('a repeated phrase in an unfinished claim cannot be borrowed from an earlier question', async t => {
+  const unfinished = 'sales rose by'
+  const claims = [{ excerpt: 'sales rose', occurrence: 2, claim: 'Sales rose.' }]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: false, claims, unfinished })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select('Did you say sales rose? Yes, ' + unfinished, '')
+  assert.deepEqual(result, { ready: false, claims: [], unfinished })
+})
+
+test('unselected context cannot take a slot from an actual held quote', async t => {
+  const context = 'Bananas are berries. '
+  const earlier = 'Bats are mammals...'
+  const fresh = 'Petals can be red.'
+  const prefix = context + earlier
+  const claims = [context.trim(), earlier, fresh].map(excerpt => ({ excerpt, claim: excerpt }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const held = { length: prefix.length, start: context.length, end: prefix.length }
+  const result = await openAIProvider('test').select(prefix + ' ' + fresh, '', undefined, [], held)
+  assert.deepEqual(result.claims, claims.slice(1).map(independent))
+})
+
+test('a duplicate with a leading separator cannot use the third slot in ordinary speech', async t => {
+  const claims = [
+    { excerpt: 'Sales rose.', claim: 'Sales rose.' },
+    { excerpt: 'Imports rose.', claim: 'Imports rose.' },
+    { excerpt: 'Exports rose.', claim: 'Exports rose.' },
+    { excerpt: '... Imports rose.', claim: 'Imports rose.' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = selectionText({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select('Sales rose... Imports rose. Exports rose.', '')
+  assert.deepEqual(result.claims.map(item => item.claim), ['Sales rose.', 'Imports rose.', 'Exports rose.'])
 })

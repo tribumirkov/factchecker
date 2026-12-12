@@ -95,7 +95,8 @@ test('keeps speech order and scroll position, then saves completed checks in thi
     socket = route
     route.send(JSON.stringify({ type: 'ready' }))
   })
-  const claim = (id, excerpt) => socket.send(JSON.stringify({ type: 'claim', id, excerpt, atMs: Number(id) * 1000 }))
+  const claim = (id, excerpt, interpretation) =>
+    socket.send(JSON.stringify({ type: 'claim', id, excerpt, interpretation, atMs: Number(id) * 1000 }))
   const result = (id, status, explanation, sources = []) =>
     socket.send(JSON.stringify({ type: 'result', id, status, explanation, sources }))
   await page.goto('http://127.0.0.1:4175/')
@@ -105,7 +106,7 @@ test('keeps speech order and scroll position, then saves completed checks in thi
   await expect(history).toBeHidden()
   claim('1', 'The city opened 24 parks last year.')
   claim('2', 'The city has 54 schools.')
-  claim('3', 'The city grew faster.')
+  claim('3', 'It grew faster.', 'The city grew faster than the county.')
   result('2', 'supported', 'The district lists 54 schools.')
   const cards = page.locator('#cards .card')
   await expect(cards.nth(1)).toContainText('Supported')
@@ -133,6 +134,8 @@ test('keeps speech order and scroll position, then saves completed checks in thi
   ])
   await expect(cards.first()).toContainText('Contradicted')
   await expect(cards.nth(2)).toContainText('Unclear')
+  await expect(cards.nth(2)).toContainText('In context')
+  await expect(cards.nth(2)).toContainText('The city grew faster than the county.')
   await expect(cards.getByRole('link')).toHaveCount(0)
   await expect(cards.first().locator('.domains')).toContainText('city.example')
   await expect(cards.first().locator('.brief')).toContainText('12 parks')
@@ -165,6 +168,8 @@ test('keeps speech order and scroll position, then saves completed checks in thi
   await history.click()
   await session.press('Enter')
   await expect(saved).toHaveCount(3)
+  await expect(saved.nth(2)).toContainText('The city grew faster than the county.')
+  await expect(saved.nth(2).locator('blockquote')).toHaveText('“It grew faster.”')
   await saved.first().locator('summary').click()
   await expect(saved.getByRole('link', { name: 'Parks report' })).toHaveAttribute('href', 'https://city.example/parks')
   page.once('dialog', dialog => dialog.dismiss())

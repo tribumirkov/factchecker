@@ -6,6 +6,7 @@ export const frameBytes = frameSamples * 2
 const maxFrames = 80
 const quietFrames = 7
 export const quietMs = quietFrames * frameMs
+export const pauseMs = 2500
 const prefixFrames = 3
 
 export class SpeechBuffer {
@@ -17,6 +18,7 @@ export class SpeechBuffer {
   #framesSeen = 0
 
   get active() { return this.#frames.length > 0 }
+  get activeSinceMs() { return this.active ? this.#start : undefined }
 
   push(frame) {
     const atMs = this.#framesSeen++ * frameMs
@@ -47,12 +49,13 @@ export class SpeechBuffer {
   }
 
   finish() {
+    // Let the session decide whether a short burst interrupted pending speech.
     const segment = this.#voiced >= 3 ? {
       atMs: this.#start,
       endMs: (this.#framesSeen - this.#quiet) * frameMs,
       durationMs: this.#frames.length * frameMs,
       wav: encodeWav(this.#frames)
-    } : undefined
+    } : this.#voiced ? { atMs: this.#start, missing: true } : undefined
     this.clear()
     return segment
   }

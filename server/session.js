@@ -1,27 +1,19 @@
-import { SpeechBuffer, frameBytes, frameMs, quietMs } from './audio.js'
+import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
+import { Conversation } from './context.js'
+import { claimKey, endsInPause, excerptStart } from './provider.js'
 
 const transcriptionTimeout = 12000
+const selectionTimeout = 8000
 const researchTimeout = 35000
-const pauseMs = 2500
+const captureLimit = 60 * 60 * 1000
 const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
-function claimKey(claim) {
-  // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
-  const tokens = claim.normalize('NFKC')
-    .replace(/[−–—‐‑]/gu, '-')
-    .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})/gu, ' ')
-    .replace(/\b([A-Z]{2,})-(?=\p{N})/gu, '$1 ')
-    .match(/[\p{L}\p{M}]+|[.,٫]?\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)
-  // Units following a quantity can be case-sensitive, for example Mbps and MBps.
-  return tokens?.map((token, i) => i && /\p{N}$/u.test(tokens[i - 1]) ? token : token.toLowerCase()).join(' ')
-}
-
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
-function inSpeechOrder(text, claims) {
+function inSpeechOrder(text, claims, limit) {
   if (!claims.length) return []
   // Never start or end inside a word or quantity, including its sign and percentage.
   const boundaries = new Set([text.length])
@@ -30,32 +22,35 @@ function inSpeechOrder(text, claims) {
   for (const { 0: number, index } of text.matchAll(numbers)) {
     for (let i = 1; i < number.length; i++) boundaries.delete(index + i)
   }
-  // At most three claims. Try each order, placing each quote at its first free occurrence.
+  // Three new claims, one held assertion and at most one paused repetition. Try each order, placing each quote at its first free occurrence.
   // Prefer the selector's order on ties, but keep the largest set of non-overlapping quotes.
   function place(remaining, cursor) {
     let best = []
     for (const claim of remaining) {
       const { excerpt } = claim
-      let start = text.indexOf(excerpt, cursor)
+      const fixed = claim.occurrence !== undefined || claim.paused
+      let start = fixed ? excerptStart(text, claim) : text.indexOf(excerpt, cursor)
       while (start >= 0 && (!boundaries.has(start) || !boundaries.has(start + excerpt.length))) {
+        if (fixed) break
         start = text.indexOf(excerpt, start + 1)
       }
-      if (start < 0) continue
+      if (start < cursor || !boundaries.has(start) || !boundaries.has(start + excerpt.length)) continue
+      const firstWord = excerpt.search(/[^\p{P}\s]/u)
+      if (firstWord < 0) continue
       const rest = place(remaining.filter(other => other !== claim), start + excerpt.length)
-      if (rest.length + 1 > best.length) best = [{ claim, start }, ...rest]
+      if (rest.length + 1 > best.length) best = [{ claim, start, spoken: start + firstWord }, ...rest]
       if (best.length === remaining.length) break
     }
     return best
   }
-  return place(claims.slice(0, 3), 0)
+  return place(claims.slice(0, limit), 0)
 }
 
-export function liveSession(provider, send, debit) {
+export function liveSession(provider, send, debit, connected = () => true) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
   const turns = []
-  // Deduplicate searches across the talk. Only cards since the last gap can be qualified.
   const seen = new Set()
   const issued = new Map()
   let pending = []
@@ -65,23 +60,24 @@ export function liveSession(provider, send, debit) {
   let done = false
   let inFlight = 0
   let claimNumber = 0
-  let previous = ''
+  const conversation = new Conversation()
   let unfinished
   let preview
   let receivedFrames = 0
   let audioStartedAt
+  let started
 
   const captureExpiry = setTimeout(() => {
     send({ type: 'notice', message: 'This listening session reached its time limit.' })
     discard()
-  }, 60 * 60 * 1000)
+  }, captureLimit)
 
   function clearContext() {
     preview = undefined
-    previous = ''
+    conversation.clear()
     unfinished = undefined
-    seen.clear()
     issued.clear()
+    seen.clear()
   }
 
   function doneWhenSettled() {
@@ -109,7 +105,16 @@ export function liveSession(provider, send, debit) {
     doneWhenSettled()
   }
 
+  function close() {
+    research.abort()
+    discard()
+  }
+
   function hasAllowance(kind, amount) {
+    if (!connected()) {
+      close()
+      return false
+    }
     if (!debit) return true
     try {
       if (debit(kind, amount)) return true
@@ -121,7 +126,7 @@ export function liveSession(provider, send, debit) {
     return false
   }
 
-  function check({ claim, excerpt, followUpTo }, atMs) {
+  function check({ claim, excerpt, followUpTo, context = [] }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
       discard()
@@ -133,10 +138,16 @@ export function liveSession(provider, send, debit) {
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     const id = String(++claimNumber)
     const card = { type: 'claim', id, excerpt, atMs }
-    // A retry can repeat just the fragment, without a new correction or parent ID.
-    if (followUpTo || issued.get(key)?.isFollowUp) card.followUp = claim
+    // Keep retries tied to the same interpretation even if only a fragment is repeated.
+    const retry = issued.get(key)
+    const parent = followUpTo && Array.from(issued.values()).find(item => item.id === followUpTo)
+    const scope = { ...retry?.scope, excerpt }
+    if (context.length && !scope.context) scope.context = context
+    if (parent) scope.priorClaim = parent.claim
+    if (scope.priorClaim) card.followUp = claim
+    else if (scope.context && excerpt !== claim) card.interpretation = claim
     send(card)
-    issued.set(key, { id, claim, excerpt, isFollowUp: Boolean(card.followUp) })
+    issued.set(key, { id, claim, excerpt, scope })
     if (inFlight >= maxResearchInFlight) {
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -148,7 +159,8 @@ export function liveSession(provider, send, debit) {
     seen.add(key)
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
-    provider.verify(claim, AbortSignal.any([research.signal, deadline]))
+    const heardOn = new Date(started + atMs).toISOString().slice(0, 10)
+    provider.verify(claim, AbortSignal.any([research.signal, deadline]), heardOn, scope)
       .then(result => {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
       })
@@ -169,10 +181,16 @@ export function liveSession(provider, send, debit) {
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
   async function selectTurn(turn, signal, draft) {
+    // A previous selection may have completed after this turn was already queued.
+    releasePausedClaims(turn[0].atMs)
     const texts = await Promise.all(turn.map(part => part.transcript))
     if (signal.aborted) return {}
+    if (!connected()) {
+      close()
+      return {}
+    }
     const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
-    if (unfinished) parts.unshift({ ...unfinished })
+    if (unfinished) parts.unshift(...unfinished.parts.map(part => ({ ...part })))
     // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
     // so the selector can hear a continuation. Preserve initials like U.S. and questions.
     for (const part of parts.slice(0, -1)) {
@@ -180,43 +198,105 @@ export function liveSession(provider, send, debit) {
     }
     const current = parts.map(part => part.text).join(' ')
     // A missing span could change the meaning of either side of the gap.
-    if (texts.some(text => !text)) return { current, gap: true }
+    if (texts.some(text => !text)) return { gap: true, current: texts.slice(texts.findLastIndex(t => !t) + 1).join(' ') }
     try {
       if (draft) draft.selecting = true
       const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
         seen.has(key) ? { id, claim } : { id, claim, excerpt, retryable: true })
-      const { claims, ready, unfinished: tail } = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
-      const spans = inSpeechOrder(current.slice(0, current.length - tail.length), claims)
-      const selection = { spans, unfinished: tail, ready: ready && spans.length > 0 && spans.length === claims.length }
-      return { current, parts, selection }
+      let held
+      if (unfinished?.slot) {
+        const length = parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ').length
+        const { start, end } = unfinished.slot
+        held = { length, start, end: Math.min(end, length) }
+      }
+      const { claims, repeat, ready, background, unfinished: tail } = await provider.select(current, conversation.before(current),
+        AbortSignal.any([signal, AbortSignal.timeout(selectionTimeout)]), cards, held)
+      const candidates = repeat ? [...claims, repeat] : claims
+      const spans = inSpeechOrder(current.slice(0, current.length - tail.length), candidates,
+        3 + Number(Boolean(held)) + Number(Boolean(repeat)))
+      const selection = { spans, background, unfinished: tail, ready: ready && spans.length > 0 && spans.length === candidates.length }
+      return { current, parts, selection, held }
     } catch {
       return { current, failed: true }
     }
   }
 
-  function commit({ current, parts, selection, failed, gap }) {
-    if (gap) issued.clear()
-    if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
-    const split = current.length - (selection?.unfinished.length ?? 0)
-    const transcript = current.slice(0, split).trimEnd()
-    if (transcript) previous = previous ? previous + '\n' + transcript : transcript
+  function breakContext() {
     unfinished = undefined
-    if (!selection) return
+    issued.clear()
+    conversation.clear()
+    conversation.add('[missing audio]')
+  }
+
+  // At a clip limit the selector may already have a complete claim even though
+  // the speaker has paused. Reuse it after quiet or Stop. Resumed speech instead
+  // takes the usual path through selectTurn with the exact carried suffix.
+  function releasePausedClaims(nextAtMs) {
+    if (!unfinished?.check) return
+    if (nextAtMs === undefined) {
+      if (handling) return
+      nextAtMs = pending[0]?.atMs ?? speech.activeSinceMs ?? (stopped ? Infinity : receivedFrames * frameMs)
+    }
+    if (nextAtMs - unfinished.endMs < unfinished.waitMs) return
+    const { check: { claim, atMs }, text, background } = unfinished
+    unfinished = undefined
+    conversation.add(text, background)
+    if (!capture.signal.aborted) check(claim, atMs)
+  }
+
+  function commit({ current, parts, selection, failed, held, gap }, forcedEndMs) {
+    if (gap) breakContext()
+    if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
+    unfinished = undefined
+    if (!selection) {
+      conversation.add(current.trimEnd())
+      return
+    }
+    const { spans } = selection
+    let split = current.length - selection.unfinished.length
+    const last = spans.at(-1)
+    // Only the final independent assertion can be qualified by resumed
+    // speech. Preserve its uncommitted context, including location and units.
+    if (forcedEndMs !== undefined && !selection.unfinished && last) {
+      const after = current.slice(last.start + last.claim.excerpt.length)
+      if (last.claim.paused || /^[\p{P}\s]*$/u.test(after)) {
+        const prior = spans.at(-2)
+        const boundary = prior ? prior.start + prior.claim.excerpt.length : 0
+        const prefix = current.slice(boundary, last.start).split(/[?؟？!！。]/u).at(-1)
+        split = last.start - prefix.replace(/^\s*(?:—|…|\.\.\.)?\s*/u, '').length
+      }
+    }
+    conversation.add(current.slice(0, split).trimEnd(), selection.background)
 
     // A turn may contain several separate claims. Date each at its first spoken part.
-    function heardAt(index) {
-      for (const part of parts) {
-        if (index < part.text.length) return part.atMs
-        index -= part.text.length + 1
+    function position(index) {
+      for (let i = 0; i < parts.length; i++) {
+        if (index <= parts[i].text.length) return { i, offset: index }
+        index -= parts[i].text.length + 1
       }
-      return parts[0].atMs
     }
 
-    if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    for (const { claim, start } of selection.spans) {
+    if (split < current.length) {
+      const { i, offset } = position(split)
+      const tail = parts.slice(i)
+      tail[0] = { ...tail[0], text: tail[0].text.slice(offset) }
+      unfinished = { text: current.slice(split), parts: tail, background: selection.background }
+      if (selection.unfinished && held?.end > split) {
+        // A missing qualifier reopens a claim. Retain its slot but never
+        // release the earlier, incomplete reading for research.
+        unfinished.slot = { start: Math.max(0, held.start - split), end: held.end - split }
+      }
+    }
+    for (const { claim, start, spoken } of spans) {
       if (capture.signal.aborted) break
-      check(claim, heardAt(start))
+      const atMs = parts[position(spoken).i].atMs
+      if (start < split) check(claim, atMs)
+      else {
+        unfinished.check = { claim, atMs }
+        unfinished.slot = { start: start - split, end: start - split + claim.excerpt.length }
+        unfinished.endMs = forcedEndMs
+        unfinished.waitMs = selection.ready !== false && !endsInPause(current) ? quietMs : pauseMs
+      }
     }
   }
 
@@ -225,14 +305,17 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft, gap } = turns.shift()
-        if (gap) {
-          commit({ current: '[missing audio]', gap: true })
+        const { turn, draft, forcedEndMs, gapAtMs, short } = turns.shift()
+        if (gapAtMs !== undefined) {
+          releasePausedClaims(gapAtMs)
+          if (short && !unfinished) continue
+          if (short) send({ type: 'notice', message: 'A short speech fragment could not be transcribed.' })
+          breakContext()
           continue
         }
         try {
           const result = await (draft ?? selectTurn(turn, capture.signal))
-          if (!capture.signal.aborted) commit(result)
+          if (!capture.signal.aborted) commit(result, forcedEndMs)
         } catch {
           if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
         }
@@ -240,14 +323,15 @@ export function liveSession(provider, send, debit) {
       }
     } finally {
       handling = false
+      releasePausedClaims()
       if (stopped) clearContext()
       doneWhenSettled()
     }
   }
 
-  function flush() {
+  function flush(forcedEndMs) {
     if (!pending.length) return
-    turns.push({ turn: pending, draft: preview?.result })
+    turns.push({ turn: pending, draft: preview?.result, forcedEndMs })
     pending = []
     preview = undefined
     void drain()
@@ -270,11 +354,14 @@ export function liveSession(provider, send, debit) {
   }
 
   function transcribe(segment) {
-    if (waiting >= maxTranscriptsWaiting) {
-      send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
-      flush()
-      // Apply the break after queued speech, before the next accepted segment.
-      if (!turns.at(-1)?.gap) turns.push({ gap: true })
+    if (segment.missing && !handling && !pending.length && !unfinished) return
+    if (segment.missing || waiting >= maxTranscriptsWaiting) {
+      if (!segment.missing) send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
+      flush(pending.at(-1)?.endMs)
+      // Process the break in speech order, including when a selection is in flight.
+      if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs, short: segment.missing })
+      else if (!segment.missing) turns.at(-1).short = false
+      void drain()
       return
     }
     if (!hasAllowance('audio', segment.durationMs)) return
@@ -288,7 +375,7 @@ export function liveSession(provider, send, debit) {
     waiting++
     pending.push({ transcript, atMs: segment.atMs, endMs: segment.endMs })
     // Bound latency for continuous speakers and let the selector carry an unfinished tail.
-    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) flush()
+    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) flush(segment.endMs)
   }
 
   function stop() {
@@ -297,13 +384,16 @@ export function liveSession(provider, send, debit) {
     const last = speech.finish()
     if (last) transcribe(last)
     flush()
+    releasePausedClaims()
     if (!handling) clearContext()
     doneWhenSettled()
   }
 
   return {
+    get startedAt() { return started },
     audio(frame) {
       if (stopped || frame.length !== frameBytes) return
+      started ??= Date.now()
       const now = performance.now()
       audioStartedAt ??= now
       const elapsed = ++receivedFrames * frameMs
@@ -318,6 +408,7 @@ export function liveSession(provider, send, debit) {
         preview.controller.abort()
         preview = undefined
       }
+      releasePausedClaims()
       if (!pending.length || speech.active) return
       const quiet = elapsed - pending.at(-1).endMs
       // A slow decision can still be superseded if the speaker resumes.
@@ -325,9 +416,6 @@ export function liveSession(provider, send, debit) {
       else if (quiet >= quietMs) previewTurn()
     },
     stop,
-    close() {
-      research.abort()
-      discard()
-    }
+    close
   }
 }
