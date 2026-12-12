@@ -175,7 +175,9 @@ export function openAIProvider(apiKey) {
       return {
         claims: accepted,
         unfinished: unfinished.length <= 500 ? unfinished : '',
-        ready: ready && !unfinished && accepted.length > 0 && accepted.length === claims.length
+        // A speaker can still qualify or correct a complete thought during the pause.
+        ready: ready && current === transcript && !unfinished
+          && accepted.length > 0 && accepted.length === claims.length
       }
     },
 

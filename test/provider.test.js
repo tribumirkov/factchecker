@@ -92,7 +92,9 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const fragment = 'I heard it can sometimes'
   const decimals = ['One equals 0.999...', 'A third is 0,333…']
   const cases = [
+    { current: complete, ending: '', claims: [fact], unfinished: '' },
     { current: complete, ending: '...', claims: [fact], unfinished: '' },
+    { current: complete, ending: '…', claims: [fact], unfinished: '' },
     { current: complete + '. ' + fragment, ending: ' …', claims: [fact], unfinished: fragment },
     { current: fragment, ending: '...', claims: [], unfinished: fragment },
     { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' },
@@ -118,6 +120,7 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
     const result = await provider.select(current + ending, '')
     assert.deepEqual(result.claims, claims)
     assert.equal(result.unfinished, unfinished ? unfinished + ending : '')
+    assert.equal(result.ready, !ending && !unfinished && claims.length > 0)
   }
   assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
 })

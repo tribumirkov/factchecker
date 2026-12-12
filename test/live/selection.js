@@ -12,8 +12,9 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
 
   test('an indirect observation with a trailing pause keeps its scope', async () => {
     const text = 'I heard lakes can sometimes look pink or red in Australia...'
-    const { claims, unfinished } = await select(text)
+    const { claims, unfinished, ready } = await select(text)
     assert.equal(unfinished, '')
+    assert.equal(ready, false, 'allow a continuation before starting research')
     assert.equal(claims.length, 1)
     assert.ok(claims[0].excerpt.includes('I heard'))
     const { claim } = claims[0]
