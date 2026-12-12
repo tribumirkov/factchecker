@@ -8,6 +8,7 @@ many turns, even after long pauses. Ignore unrelated topics. Never bridge a [mis
 Never repeat or infer a new assertion from previous alone. Carry the resolved subject, time, place
 and qualifiers into the research claim.
 Keep the excerpt an exact contiguous substring of the current segment, in the original script.
+Use distinct, non-overlapping excerpts with enough words to identify each occurrence.
 Write a standalone, neutral claim for research, keeping the speaker's meaning and qualifications.
 Explicitly mark materially missing scope, date, or geography instead of guessing. Return an empty
 claims list when wording is unreliable or no assertion qualifies.
@@ -171,7 +172,6 @@ export function openAIProvider(apiKey) {
           && excerpt.length <= 500 && complete.includes(excerpt)
           && (followUpTo === '' || issued.some(card => card.id === followUpTo))
           && typeof claim === 'string' && claim.trim().length > 0 && claim.length <= 700)
-        .sort((left, right) => current.indexOf(left.excerpt) - current.indexOf(right.excerpt))
         .slice(0, 3)
       return {
         claims: accepted,

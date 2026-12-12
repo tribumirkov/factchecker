@@ -23,51 +23,101 @@ function microphone(t, session) {
 const selected = text => ({ claims: [{ excerpt: text, claim: text }], unfinished: '' })
 const evidence = { status: 'unclear', explanation: 'Synthetic result', sources: [] }
 
-test('numeric corrections preserve currencies, comparisons and signs but ignore spacing', async t => {
-  const amounts = ['$5', '€5', '€ 5', '<5%', '>5%', '> 5 %', '−5%', '-5%', '+5%', '5‰']
+async function playTurns(t, parts, { select = selected, verify = () => evidence } = {}) {
+  const events = []
   const checked = []
+  const contexts = []
   let index = 0
   const session = liveSession({
-    transcribe: async () => 'The fee was ' + amounts[index++] + '.',
-    select: async text => selected(text),
-    verify: async claim => { checked.push(claim); return evidence }
-  }, () => {})
+    transcribe: async () => parts[index++],
+    select: async (text, _previous, _signal, issued) => {
+      contexts.push(issued)
+      return select(text)
+    },
+    verify: async claim => { checked.push(claim); return verify(claim) }
+  }, event => events.push(event))
   t.after(() => session.close())
   const speak = microphone(t, session)
-  for (let i = 0; i < amounts.length; i++) {
+  for (let i = 0; i < parts.length; i++) {
     speak(9, 25)
     await setImmediate()
   }
-  assert.deepEqual(checked, ['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰'].map(a => 'The fee was ' + a + '.'))
+  return { events, checked, contexts }
+}
+
+test('duplicate detection preserves numeric corrections and ignores word hyphenation', async t => {
+  const amounts = ['$5', '€5', '€ 5', '<5%', '>5%', '> 5 %', '−5%', '-5%', '+5%', '5‰']
+  const fee = amount => 'The fee was ' + amount + '.'
+  const { checked } = await playTurns(t, [...amounts.map(fee), 'State-owned firms grew.', 'State owned firms grew.'])
+  assert.deepEqual(checked, [
+    ...['$5', '€5', '<5%', '>5%', '−5%', '+5%', '5‰'].map(fee), 'State-owned firms grew.'
+  ])
+})
+
+test('a successful retry of a failed follow-up still displays the full assertion', async t => {
+  const original = 'Fares rose.'
+  const detail = 'By 12% in 2024.'
+  const claim = 'Fares rose by 12% in 2024.'
+  let failed = false
+  const { events } = await playTurns(t, [original, detail, detail], {
+    select: text => text === original ? selected(text)
+      : { unfinished: '', claims: [{ excerpt: detail, claim, followUpTo: failed ? '' : '1' }] },
+    verify(text) {
+      if (text === claim && !failed) {
+        failed = true
+        throw new Error('Temporary outage')
+      }
+      return evidence
+    }
+  })
+  assert.equal(events[3].status, 'unavailable')
+  assert.equal(events[4].excerpt, detail)
+  assert.equal(events[4].followUp, claim)
+  assert.equal(events[5].status, 'unclear')
+})
+
+test('a short correction uses its own occurrence after a similar figure in another clip', async t => {
+  const first = 'Fares rose.'
+  const turnout = 'Turnout fell by 15%.'
+  const schools = 'Two schools opened'
+  const clips = [first, turnout, schools, 'And the fare hike? 5%.']
+  const events = []
+  const session = liveSession({
+    transcribe: async () => clips.shift(),
+    select: async text => text === first ? selected(text) : { unfinished: '', claims: [
+      { excerpt: '5%.', claim: 'Fares rose by 5%.', followUpTo: '1' },
+      { excerpt: turnout, claim: turnout },
+      { excerpt: schools, claim: schools }
+    ] },
+    verify: async () => evidence
+  }, event => events.push(event))
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(9, 25)
+  await setImmediate()
+  speak(9, 10)
+  speak(9, 10)
+  speak(9, 10)
+  await setImmediate()
+  assert.deepEqual(events.filter(e => e.type === 'claim').map(e => [e.excerpt, e.atMs]), [
+    [first, 0], [turnout, 3400], [schools, 5300], ['5%.', 7200]
+  ])
 })
 
 test('an unavailable card remains a follow-up target and a spoken retry can succeed', async t => {
   const first = 'Fares rose.'
   const detail = 'By 12% in 2024.'
   const qualified = 'Fares rose by 12% in 2024.'
-  const parts = [first, detail, first, first]
-  const checked = []
-  const contexts = []
-  const session = liveSession({
-    transcribe: async () => parts.shift(),
-    select: async (text, _previous, _signal, issued) => {
-      contexts.push(issued)
-      return text === detail
-        ? { unfinished: '', claims: [{ excerpt: detail, claim: qualified, followUpTo: '1' }] }
-        : selected(text)
-    },
-    verify: async claim => {
-      checked.push(claim)
-      if (checked.length === 1) throw new Error('Temporary outage')
+  let attempt = 0
+  const { checked, contexts } = await playTurns(t, [first, detail, first, first], {
+    select: text => text === detail
+      ? { unfinished: '', claims: [{ excerpt: detail, claim: qualified, followUpTo: '1' }] }
+      : selected(text),
+    verify() {
+      if (++attempt === 1) throw new Error('Temporary outage')
       return evidence
     }
-  }, () => {})
-  t.after(() => session.close())
-  const speak = microphone(t, session)
-  for (let i = 0; i < 4; i++) {
-    speak(9, 25)
-    await setImmediate()
-  }
+  })
   assert.deepEqual(contexts[1], [{ id: '1', claim: first, retryable: true }])
   assert.deepEqual(checked, [first, qualified, first])
   assert.deepEqual(contexts.at(-1).find(card => card.claim === first), { id: '3', claim: first })
@@ -75,20 +125,7 @@ test('an unavailable card remains a follow-up target and a spoken retry can succ
 
 test('a transcription gap clears follow-up targets without enabling duplicate research', async t => {
   const first = 'The fare was $5.'
-  const parts = [first, '', first, 'There were 20 stops.']
-  const checked = []
-  const contexts = []
-  const session = liveSession({
-    transcribe: async () => parts.shift(),
-    select: async (text, _previous, _signal, issued) => { contexts.push(issued); return selected(text) },
-    verify: async claim => { checked.push(claim); return evidence }
-  }, () => {})
-  t.after(() => session.close())
-  const speak = microphone(t, session)
-  for (let i = 0; i < 4; i++) {
-    speak(9, 25)
-    await setImmediate()
-  }
+  const { checked, contexts } = await playTurns(t, [first, '', first, 'There were 20 stops.'])
   assert.deepEqual(contexts, [[], [], []])
   assert.deepEqual(checked, [first, 'There were 20 stops.'])
 })

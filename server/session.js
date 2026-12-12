@@ -10,8 +10,25 @@ const maxClaims = 300
 
 function claimKey(claim) {
   // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
-  return claim.normalize('NFKC').toLowerCase().replaceAll('−', '-')
+  return claim.normalize('NFKC').toLowerCase().replace(/(?<=\p{L})-(?=\p{L})/gu, ' ').replaceAll('−', '-')
     .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,:/]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)?.join(' ')
+}
+
+function inSpeechOrder(text, claims) {
+  // Reserve longer quotes first so a short correction cannot borrow another claim's timestamp.
+  const spans = []
+  for (const claim of claims.toSorted((a, b) => b.excerpt.length - a.excerpt.length)) {
+    const { excerpt } = claim
+    for (let start = text.indexOf(excerpt); start >= 0; start = text.indexOf(excerpt, start + 1)) {
+      const end = start + excerpt.length
+      if (/^\p{N}/u.test(excerpt) && /\p{N}/u.test(text[start - 1])) continue
+      if (/\p{N}$/u.test(excerpt) && /\p{N}/u.test(text[end])) continue
+      if (spans.some(span => start < span.end && end > span.start)) continue
+      spans.push({ claim, start, end })
+      break
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start)
 }
 
 export function liveSession(provider, send, debit) {
@@ -97,9 +114,10 @@ export function liveSession(provider, send, debit) {
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
     const id = String(++claimNumber)
     const card = { type: 'claim', id, excerpt, atMs }
-    if (followUpTo) card.followUp = claim
+    // A retry can repeat just the fragment, without a new correction or parent ID.
+    if (followUpTo || issued.get(key)?.isFollowUp) card.followUp = claim
     send(card)
-    issued.set(key, { id, claim })
+    issued.set(key, { id, claim, isFollowUp: Boolean(card.followUp) })
     if (inFlight >= maxResearchInFlight) {
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -146,7 +164,8 @@ export function liveSession(provider, send, debit) {
     if (texts.some(text => !text)) return { current, gap: true }
     try {
       if (draft) draft.selecting = true
-      const cards = Array.from(issued, ([key, card]) => seen.has(key) ? card : { ...card, retryable: true })
+      const cards = Array.from(issued, ([key, { id, claim }]) =>
+        seen.has(key) ? { id, claim } : { id, claim, retryable: true })
       const selection = await provider.select(current, previous,
         AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
       return { current, parts, selection }
@@ -174,9 +193,9 @@ export function liveSession(provider, send, debit) {
     }
 
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    for (const claim of selection.claims) {
+    for (const { claim, start } of inSpeechOrder(complete, selection.claims)) {
       if (capture.signal.aborted) break
-      check(claim, heardAt(current.indexOf(claim.excerpt)))
+      check(claim, heardAt(start))
     }
   }
 
