@@ -12,7 +12,7 @@ const maxClaims = 300
 function onlyHesitation(text) {
   // An excerpt can omit filled pauses. Other words belong to a separate thought.
   return text.split(/[\s,，、.…—-]+/u).every(word =>
-    !word || /^(?:u+h+|[ueä]+h*m+|[äe]+h+|h*m+|e+r+m*)$/iu.test(word))
+    !word || /^(?:[aeiouäöü]+h+m*|[aeiouäöü]+m+|h*m+|e+r+m*)$/iu.test(word))
 }
 
 export function liveSession(provider, send, debit) {
@@ -174,13 +174,20 @@ export function liveSession(provider, send, debit) {
   function commit({ current, parts, selection, failed }, forcedEndMs) {
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     let split = current.length - (selection?.unfinished.length ?? 0)
-    const last = selection?.claims.at(-1)
+    // Locate excerpts in order once so a repeated phrase cannot move the pause
+    // boundary to a later substring than the one used for its timestamp.
+    let cursor = 0
+    const located = (selection?.claims ?? []).map(claim => {
+      const start = current.indexOf(claim.excerpt, cursor)
+      if (start >= 0) cursor = start + claim.excerpt.length
+      return { claim, start: start >= 0 ? start : current.indexOf(claim.excerpt) }
+    })
+    const last = located.at(-1)
     let paused
     if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
-      const start = current.lastIndexOf(last.excerpt)
-      if (start >= 0 && onlyHesitation(current.slice(start + last.excerpt.length))) {
-        split = start
-        paused = last
+      if (last.start >= 0 && onlyHesitation(current.slice(last.start + last.claim.excerpt.length))) {
+        split = last.start
+        paused = last.claim
       }
     }
     appendContext(current.slice(0, split).trimEnd())
@@ -198,10 +205,10 @@ export function liveSession(provider, send, debit) {
 
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
     if (paused) unfinished = { text: current.slice(split), atMs: heardAt(split), claim: paused, endMs: forcedEndMs }
-    for (const claim of selection.claims) {
+    for (const { claim, start } of located) {
       if (claim === paused) break
       if (capture.signal.aborted) break
-      check(claim, heardAt(current.indexOf(claim.excerpt)))
+      check(claim, heardAt(start))
     }
   }
 

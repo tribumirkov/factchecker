@@ -176,19 +176,21 @@ test('a failed transcription breaks a continuation without losing the rest of th
   assert.deepEqual(checks, ['There are 30 districts.'])
 })
 
-for (const ending of ['continuation', 'hesitation', 'double pause', 'quiet', 'Stop', 'disconnect']) {
+const hesitations = ['... um...', ', um...', ', ah...', ', euh…']
+for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconnect']) {
   test('a complete claim ending in a pause at the clip limit waits for ' + ending, async t => {
-    const tail = ending === 'hesitation' ? '80%, um...' : ending === 'double pause' ? '80%... um...' : '80%...'
+    const tail = '80%' + (hesitations.includes(ending) ? ending : '...')
     const parts = ['The party', 'won', tail, 'of votes in one district.']
     const opening = 'The party won ' + tail
-    const continues = ['continuation', 'hesitation', 'double pause'].includes(ending)
+    const continues = ending === 'continuation' || hesitations.includes(ending)
     const checks = []
     const calls = []
     const session = liveSession({
       transcribe: async () => parts.shift(),
       select: async text => {
         calls.push(text)
-        return { ...selected(text.replace(/(?:,|\.\.\.) um\.\.\.$/u, '')), ready: false }
+        const excerpt = text === opening && hesitations.includes(ending) ? 'The party won 80%' : text
+        return { ...selected(excerpt), ready: false }
       },
       verify: async claim => { checks.push(claim); return evidence }
     }, () => {})
@@ -215,19 +217,19 @@ for (const ending of ['continuation', 'hesitation', 'double pause', 'quiet', 'St
   })
 }
 
-test('a trailing opinion leaves the preceding claim independent', async t => {
-  const parts = ['Bananas are berries.', 'I like', 'bananas...']
+test('a trailing opinion with a repeated substring leaves the preceding claim independent', async t => {
+  const parts = ['We know cats are mammals. I', 'wonder if', 'wildcats are mammals...']
   const checks = []
   const session = liveSession({
     transcribe: async () => parts.shift(),
-    select: async () => selected('Bananas are berries'),
+    select: async () => selected('cats are mammals.'),
     verify: async claim => { checks.push(claim); return evidence }
   }, () => {})
   t.after(() => session.close())
   const speak = microphone(t, session)
   for (let clip = 0; clip < 3; clip++) speak(5, 7)
   await setImmediate()
-  assert.deepEqual(checks, ['Bananas are berries'])
+  assert.deepEqual(checks, ['cats are mammals.'])
 })
 
 test('overflow also invalidates a paused claim queued behind a slow selection', async t => {
