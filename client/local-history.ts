@@ -1,0 +1,87 @@
+import type { Check } from './card.js'
+
+export type HistoryItem = Check & {
+  id: number; heard: number; excerpt: string; listening: string; position: number; summary?: string
+}
+export type HistoryPage = { items: HistoryItem[]; next: string | null }
+
+// Only loopback development without accounts uses browser storage.
+function transaction(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('factchecker', 2)
+    request.onupgradeneeded = event => {
+      const store = event.oldVersion === 0
+        ? request.result.createObjectStore('checks', { autoIncrement: true })
+        : request.transaction!.objectStore('checks')
+      store.createIndex('bySession', 'listening')
+      if (event.oldVersion === 1) {
+        // Earlier checks lack session boundaries. Keep each as its own dated entry.
+        const cursor = store.openCursor()
+        cursor.onsuccess = () => {
+          const row = cursor.result
+          if (!row) return
+          const listening = new Date(row.value.heard).toISOString() + '/' + row.key
+          row.update({ ...row.value, listening, position: 0 })
+          row.continue()
+        }
+      }
+    }
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      try {
+        const tx = db.transaction('checks', mode)
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error)
+        run(tx.objectStore('checks'))
+      } catch (error) {
+        reject(error)
+      } finally {
+        db.close()
+      }
+    }
+  })
+}
+
+export function saveLocalCheck(check: Omit<HistoryItem, 'id' | 'summary'>) {
+  return transaction('readwrite', store => store.add(check))
+}
+
+export function saveLocalSummary(id: number, summary: string) {
+  return transaction('readwrite', store => {
+    const request = store.openCursor(id)
+    // A listener can delete history while generation is in progress.
+    request.onsuccess = () => {
+      const row = request.result
+      if (row) row.update({ ...row.value, summary })
+    }
+  })
+}
+
+export async function localHistoryPage(before: string | null, clear: boolean) {
+  const page: HistoryPage = { items: [], next: null }
+  if (clear) {
+    await transaction('readwrite', store => store.clear())
+    return page
+  }
+  await transaction('readonly', store => {
+    const range = before === null ? null : IDBKeyRange.upperBound(before, true)
+    const cursor = store.index('bySession').openCursor(range, 'prev')
+    let last = ''
+    let sessions = 0
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) return
+      if (row.key !== last) {
+        if (++sessions > 25) {
+          page.next = last
+          return
+        }
+        last = String(row.key)
+      }
+      page.items.push({ ...row.value, id: Number(row.primaryKey) })
+      row.continue()
+    }
+  })
+  return page
+}

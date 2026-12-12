@@ -1,55 +1,181 @@
 import { expect, test } from '@playwright/test'
 
-test('keeps claims in speech order, preserves scroll and displays source links', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 480 })
+test('history opens without live access or a microphone prompt', async ({ page }) => {
+  await syntheticMic(page)
   await page.goto('/')
   await expect(page.getByRole('button', { name: 'Start listening' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Try a sample town hall' }).click()
+  await expect(page.getByText(/sample|town hall/i)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  await expect(page.getByRole('dialog', { name: 'Fact-check history' })).toBeVisible()
+  await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Delete history' })).toBeHidden()
+  expect(await page.evaluate(() => Boolean(window.testMicTrack))).toBe(false)
+})
 
-  const cards = page.locator('.card')
-  await expect(cards.first()).toContainText('Checking…')
-  await expect(cards.nth(1)).toContainText('Supported', { timeout: 9000 })
+test('older local checks keep their dates and evidence after the upgrade', async ({ page }) => {
+  let summaries = 0
+  await page.route('**/history/summary', async route => {
+    const { checks } = route.request().postDataJSON()
+    expect(checks).toHaveLength(1)
+    expect(Object.keys(checks[0]).sort()).toEqual(['excerpt', 'explanation', 'status'])
+    summaries++
+    await route.fulfill({ json: { summary: 'The available report backs the statement.' } })
+  })
+  await page.goto('/')
+  await page.evaluate(async () => {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('factchecker', 1)
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('checks', { autoIncrement: true })
+        for (const i of [1, 2]) {
+          store.add({
+            heard: Date.UTC(2025, 0, 5, 10, i), excerpt: 'Claim ' + i,
+            status: 'supported', explanation: 'Report ' + i + ' confirms this.', sources: []
+          })
+        }
+      }
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => { request.result.close(); resolve() }
+    })
+  })
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  const sessions = page.locator('.history-session > summary')
+  await expect(sessions).toHaveCount(2)
+  await expect(sessions.first().locator('time')).toHaveAttribute('datetime', '2025-01-05T10:02:00.000Z')
+  await expect(page.locator('.session-summary')).toHaveText(Array(2).fill('The available report backs the statement.'))
+  await expect(sessions.first()).not.toContainText('Report 2 confirms this.')
+  await sessions.last().click()
+  await expect(page.locator('#saved blockquote')).toHaveText('“Claim 1”')
+  await expect(page.locator('#saved .card')).toContainText('Report 1 confirms this.')
+  await page.reload()
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  await expect(page.locator('.session-summary')).toHaveText(Array(2).fill('The available report backs the statement.'))
+  expect(summaries).toBe(2)
+})
+
+test('local history pages by whole sessions newest first on a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/')
+  await page.evaluate(async () => {
+    const { saveLocalCheck } = await import('/local-history.js')
+    const start = Date.UTC(2026, 2, 1)
+    for (let i = 1; i <= 26; i++) {
+      const heard = start + i * 1000
+      const listening = new Date(heard).toISOString() + '/' + crypto.randomUUID()
+      await saveLocalCheck({
+        listening, position: 1, excerpt: 'Claim ' + i, heard, status: 'contradicted', explanation: 'Finding ' + i, sources: []
+      })
+      if (i === 2) await saveLocalCheck({
+        listening, position: 2, excerpt: 'Another claim', heard, status: 'unclear', explanation: 'Too early.', sources: []
+      })
+    }
+  })
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  const saved = page.locator('.history-session > summary')
+  await expect(saved).toHaveCount(25)
+  await expect(saved.first()).toContainText('Summary unavailable')
+  await saved.first().click()
+  await expect(page.locator('#saved .card')).toContainText('Finding 26')
+  await saved.first().click()
+  await expect(saved.last()).toContainText('2 checks')
+  const more = page.getByRole('button', { name: 'Load earlier sessions' })
+  await more.click()
+  await expect(saved).toHaveCount(26)
+  await saved.last().click()
+  await expect(page.locator('#saved .card').last()).toContainText('Finding 1')
+  await expect(more).toBeHidden()
+  expect(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+test('keeps speech order and scroll position, then saves completed checks in this browser', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 390 })
+  await syntheticMic(page)
+  let socket
+  await page.routeWebSocket('**/session?mode=live', route => {
+    socket = route
+    route.send(JSON.stringify({ type: 'ready' }))
+  })
+  const claim = (id, excerpt) => socket.send(JSON.stringify({ type: 'claim', id, excerpt, atMs: Number(id) * 1000 }))
+  const result = (id, status, explanation, sources = []) =>
+    socket.send(JSON.stringify({ type: 'result', id, status, explanation, sources }))
+  await page.goto('http://127.0.0.1:4175/')
+  const history = page.getByRole('button', { name: 'Fact-check history' })
+  await page.getByRole('button', { name: 'Start listening' }).click()
+  await expect(page.getByText('Listening', { exact: true })).toBeVisible()
+  await expect(history).toBeHidden()
+  claim('1', 'The city opened 24 parks last year.')
+  claim('2', 'The city has 54 schools.')
+  claim('3', 'The city grew faster.')
+  result('2', 'supported', 'The district lists 54 schools.')
+  const cards = page.locator('#cards .card')
+  await expect(cards.nth(1)).toContainText('Supported')
   await expect(cards.first()).toContainText('Checking…')
 
   const feed = page.getByRole('main')
   await feed.evaluate(element => { element.scrollTop = 0 })
+  claim('4', 'This check will fail.')
   const jump = page.getByRole('button', { name: 'Jump to latest' })
   await expect(jump).toBeVisible()
   await expect.poll(() => feed.evaluate(element => element.scrollTop)).toBe(0)
   await jump.click()
   await expect.poll(() => feed.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
 
+  await page.getByRole('button', { name: 'Stop listening' }).click()
+  await expect(page.getByText('Finishing checks', { exact: true })).toBeVisible()
+  const explanation = 'The city opened 12 parks.'
+  result('1', 'contradicted', explanation, [{ title: 'Parks report', url: 'https://city.example/parks', offset: explanation.length }])
+  result('3', 'unclear', 'The comparison year is missing.')
+  result('4', 'unavailable', 'Could not finish.')
+  socket.send(JSON.stringify({ type: 'done' }))
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
   await expect(cards.locator('blockquote')).toHaveText([
-    /700,000 residents/, /federal minimum wage/, /435 seats/, /more people here/
+    /24 parks/, /54 schools/, /grew faster/, /will fail/
   ])
   await expect(cards.first()).toContainText('Contradicted')
-  await expect(cards.last()).toContainText('Unclear')
+  await expect(cards.nth(2)).toContainText('Unclear')
   await expect(cards.getByRole('link')).toHaveCount(0)
-  await expect(cards.first().locator('.domains')).toContainText('census.gov')
-  await expect(cards.first().locator('.brief')).toContainText('689,545')
+  await expect(cards.first().locator('.domains')).toContainText('city.example')
+  await expect(cards.first().locator('.brief')).toContainText('12 parks')
   await cards.first().locator('summary').click()
-  await expect(cards.first().getByRole('link', { name: 'U.S. Census Bureau' })).toHaveAttribute('href', /^https:\/\/www\.census\.gov\//)
+  await expect(cards.first().getByRole('link', { name: 'Parks report' })).toHaveAttribute('href', 'https://city.example/parks')
 
+  const saved = page.getByRole('dialog').locator('.card')
+  await history.click()
+  const session = page.locator('.history-session > summary')
+  await expect(session).toHaveCount(1)
+  await expect(session).toContainText('3 checks')
+  await expect(session).toContainText('1 supported')
+  await expect(session).toContainText('1 contradicted')
+  await expect(session).toContainText('1 unclear')
+  await expect(session).toContainText('School counts matched records, but the city overstated park openings')
+  await expect(session).not.toContainText('The city opened 12 parks.')
+  await expect(session).not.toContainText('24 parks')
+  await expect(session.locator('time')).toHaveAttribute('datetime', /^\d{4}-/)
+  await expect(saved).toHaveCount(0)
+  await session.click()
+  await expect(saved.locator('blockquote')).toHaveText([/24 parks/, /54 schools/, /grew faster/])
+  await expect(saved.first().locator('time')).toHaveAttribute('datetime', /^\d{4}-/)
+  await expect(saved.first().locator('.brief')).toBeVisible()
+  await page.getByRole('button', { name: 'Back' }).click()
+  await expect(cards).toHaveCount(4)
   await page.getByRole('button', { name: 'Clear session' }).click()
   await expect(cards).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Live fact checks' })).toBeVisible()
-})
-
-test('keeps accepted sample cards after Stop and clears the previous session', async ({ page }) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Try a sample town hall' }).click()
-  const cards = page.locator('.card')
-  await expect(cards.first()).toContainText('Checking…')
-  await page.getByRole('button', { name: 'Stop sample' }).click()
-  await expect(page.getByText('Finishing checks', { exact: true })).toBeVisible()
-  await expect(cards.first()).toContainText('Contradicted', { timeout: 10000 })
-  await expect(cards).toHaveCount(1)
-  await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
-
-  await page.getByRole('button', { name: 'Replay sample' }).click()
-  await expect(cards.first()).toContainText('Checking…')
-  await expect(cards).toHaveCount(1)
+  await page.reload()
+  await history.click()
+  await session.press('Enter')
+  await expect(saved).toHaveCount(3)
+  await saved.first().locator('summary').click()
+  await expect(saved.getByRole('link', { name: 'Parks report' })).toHaveAttribute('href', 'https://city.example/parks')
+  page.once('dialog', dialog => dialog.dismiss())
+  await page.getByRole('button', { name: 'Delete history' }).click()
+  await expect(saved).toHaveCount(3)
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Delete history' }).click()
+  await expect(saved).toHaveCount(0)
+  await page.reload()
+  await history.click()
+  await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
 })
 
 test('reports permission denial and lets the listener retry', async ({ page }) => {
@@ -109,6 +235,14 @@ test('sends synthetic mic audio through the worklet and releases the track on St
   await card.locator('summary').click()
   await expect(card.getByRole('link', { name: 'U.S. House of Representatives' })).toBeVisible()
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Start new session' }).click()
+  await expect(page.getByText('Listening', { exact: true })).toBeVisible()
+  await expect(page.locator('#cards .card')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Stop listening' }).click()
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  await expect(page.locator('.history-session')).toHaveCount(1)
+  await page.locator('.history-session > summary').click()
+  await expect(page.getByRole('dialog').locator('.card')).toContainText('435 seats')
 })
 
 test('Stop before a pause releases the microphone and still checks the final speech', async ({ page }) => {
@@ -142,7 +276,7 @@ async function signIn(page, request, email) {
 
 test('email sign-in, opt-in capture, private history, fresh home and deletion', async ({ page, request }, info) => {
   const email = info.project.name + '@example.test'
-  const history = page.getByRole('button', { name: 'History', exact: true })
+  const history = page.getByRole('button', { name: 'Fact-check history' })
   const logOut = page.getByRole('button', { name: 'Log out' })
   const home = page.getByRole('button', { name: 'Start listening' })
   const saved = page.getByRole('dialog').locator('.card')
@@ -156,6 +290,7 @@ test('email sign-in, opt-in capture, private history, fresh home and deletion', 
   await expect(page.locator('#cards')).toContainText('Supported')
   await logOut.click()
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible()
+  await expect(history).toBeHidden()
   await expect(page.locator('.card')).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Continue with Google' }).click()
@@ -166,6 +301,10 @@ test('email sign-in, opt-in capture, private history, fresh home and deletion', 
   await signIn(page, request, email)
   await expect(page.locator('#cards .card')).toHaveCount(0)
   await history.click()
+  const session = page.locator('.history-session > summary')
+  await expect(session).toContainText('The legal size of the House matches the reported seat count.')
+  await expect(session).not.toContainText('Federal law sets 435 full-voting seats.')
+  await session.click()
   await expect(saved).toHaveCount(1)
   await expect(saved).toContainText('435 seats')
   await saved.locator('summary').click()

@@ -9,13 +9,13 @@ export function json(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
 }
 
-async function body(request) {
+export async function body(request, maxBytes = 1024) {
   if (request.headers['content-type'] !== 'application/json') return {}
   let size = 0
   const chunks = []
   for await (const chunk of request) {
     size += chunk.length
-    if (size > 1024) return {}
+    if (size > maxBytes) return {}
     chunks.push(chunk)
   }
   try { return JSON.parse(Buffer.concat(chunks).toString()) ?? {} } catch { return {} }
@@ -91,9 +91,8 @@ export function createAccounts({ origin, store, google, sendCode, now = Date.now
       if (!session) return fail(401)
       if (path === '/history' && method === 'GET') {
         const cursor = new URL(request.url, origin).searchParams.get('before')
-        const before = cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor)
-        if (!Number.isSafeInteger(before) || before <= 0) return fail(400)
-        return json(response, 200, store.history(session.owner, before))
+        if (cursor !== null && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\/[0-9a-f-]{1,36}$/.test(cursor)) return fail(400)
+        return json(response, 200, store.history(session.owner, cursor ?? undefined))
       }
       if (path === '/history' && method === 'DELETE') {
         store.clear(session.owner)

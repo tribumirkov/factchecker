@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import https from 'node:https'
 import { chromium, webkit } from '@playwright/test'
@@ -25,59 +26,23 @@ function request(path, headers) {
 const health = await request('/health')
 assert.equal(health.status, 200)
 assert.deepEqual(JSON.parse(health.body), { status: 'ok', revision: expectedRevision })
-assert.equal((await request('/history', { host: 'localhost' })).status, 401)
+assert.equal((await request('/history')).status, 401)
 const app = await request('/')
 assert.equal(app.status, 200)
-assert.match(app.body, /Try a sample town hall/)
+assert.match(app.body, /Fact-check history/)
 const config = await request('/config')
 assert.deepEqual(JSON.parse(config.body), { live: false, accounts: true, signedIn: false })
 
-function openSocket(mode, verify) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`wss://localhost:${port}/session?mode=${mode}`, {
-      headers: { Origin: origin }, ca, family: 4, handshakeTimeout: 5000
-    })
-    const events = []
-    const timer = setTimeout(() => {
-      socket.terminate()
-      reject(new Error('Sample did not complete when tested through the proxy'))
-    }, 15000)
-    socket.on('message', data => events.push(JSON.parse(data.toString())))
-    socket.on('unexpected-response', (request, response) => {
-      request.destroy()
-      clearTimeout(timer)
-      try {
-        resolve(verify(events, response.statusCode))
-      } catch (error) {
-        reject(error)
-      }
-    })
-    socket.on('error', error => {
-      clearTimeout(timer)
-      reject(error)
-    })
-    socket.on('close', () => {
-      clearTimeout(timer)
-      try {
-        resolve(verify(events, 101))
-      } catch (error) {
-        reject(error)
-      }
-    })
+for (const mode of ['live', 'sample']) {
+  const socket = new WebSocket(`wss://localhost:${port}/session?mode=${mode}`, {
+    headers: { Origin: origin }, ca, family: 4, handshakeTimeout: 5000
   })
+  await assert.rejects(once(socket, 'open'), /403/)
 }
+console.log('Verified release revision, HTTPS and restricted WebSocket access through Caddy.')
 
-await openSocket('live', (_, status) => assert.equal(status, 403))
-await openSocket('sample', (events, status) => {
-  assert.equal(status, 101)
-  assert.equal(events[0].type, 'ready')
-  assert.equal(events.at(-1).type, 'done')
-  assert.equal(events.filter(event => event.type === 'claim').length, 4)
-  assert.equal(events.filter(event => event.type === 'result').length, 4)
-})
-console.log('Verified release revision, HTTPS, restricted live access and WebSocket replay through Caddy.')
-
-await Promise.all([chromium, webkit].map(async engine => {
+const session = readFileSync(0, 'utf8').trim()
+for (const engine of [chromium, webkit]) {
   const browser = await engine.launch()
   try {
     const page = await browser.newPage({
@@ -88,10 +53,21 @@ await Promise.all([chromium, webkit].map(async engine => {
     await page.goto(origin)
     await page.getByRole('link', { name: 'Continue with Google' }).waitFor()
     await page.getByRole('button', { name: 'Continue with email' }).waitFor()
-    await page.getByRole('button', { name: 'Try a sample town hall' }).click()
-    await page.locator('.card').first().getByText('Checking…').waitFor({ timeout: 6000 })
-    console.log(`${engine.name()} opened the sample WebSocket from the app.`)
+    await page.context().addCookies([{
+      name: '__Host-fc-session', value: session, url: origin, secure: true, httpOnly: true, sameSite: 'Lax'
+    }])
+    await page.reload()
+    await page.evaluate(() => {
+      // Silence exercises the live socket without sending audio to a provider.
+      globalThis.MediaDevices.prototype.getUserMedia = async () =>
+        new globalThis.AudioContext().createMediaStreamDestination().stream
+    })
+    await page.getByRole('button', { name: 'Start listening' }).click()
+    await page.getByRole('button', { name: 'Stop listening' }).click({ timeout: 8000 })
+    await page.getByRole('button', { name: 'Fact-check history' }).click()
+    await page.getByText('Your completed live checks will appear here.').waitFor()
+    console.log(`${engine.name()} opened an authenticated live WebSocket and private history.`)
   } finally {
     await browser.close()
   }
-}))
+}

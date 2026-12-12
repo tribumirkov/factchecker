@@ -2,6 +2,25 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openAIProvider } from '../server/provider.js'
 
+test('session recaps use a single text request without search and reject copied explanations', async t => {
+  const checks = [{ status: 'unclear', excerpt: 'The city grew faster.', explanation: 'No comparison year was given.' }]
+  const answers = [checks[0].explanation, 'City growth remains uncertain without a baseline.']
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses')
+    const body = JSON.parse(options.body)
+    assert.equal(body.store, false)
+    assert.equal(body.tools, undefined)
+    assert.deepEqual(JSON.parse(body.input), checks)
+    return Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: answers.shift() }] }]
+    })
+  })
+  const provider = openAIProvider('test')
+  await assert.rejects(provider.summarize(checks), /Invalid session summary/)
+  assert.equal(await provider.summarize(checks), 'City growth remains uncertain without a baseline.')
+})
+
 test('keeps the provider key server-side and sends exact claim excerpts through the pipeline', async t => {
   const excerpt = 'The House has 435 seats.'
   const claim = 'The U.S. House has 435 full-voting seats.'

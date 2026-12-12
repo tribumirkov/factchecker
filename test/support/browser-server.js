@@ -18,6 +18,16 @@ const provider = {
     return { claims: [{ claim: text, excerpt: text }], unfinished: '' }
   },
 
+  async summarize(checks) {
+    if (checks.length === 1 && checks[0].excerpt === excerpt) {
+      return 'The legal size of the House matches the reported seat count.'
+    }
+    if (checks.map(check => check.status).join() === 'contradicted,supported,unclear') {
+      return 'School counts matched records, but the city overstated park openings and growth remains uncertain.'
+    }
+    throw new Error('Unexpected summary input')
+  },
+
   async verify(_claim, signal) {
     await setTimeout(1700, undefined, { signal })
     return {

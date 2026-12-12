@@ -1,12 +1,18 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
 export const token = () => randomBytes(32).toString('base64url')
 export const hash = value => createHash('sha256').update(value).digest('base64url')
 export const sessionSeconds = 30 * 24 * 3600
+// The ISO prefix orders listening sessions by start time. The suffix separates simultaneous starts.
+export const listeningId = started => new Date(started).toISOString() + '/' + randomUUID()
 
 export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 600, siteChecks = 800 } = {}) {
-  const limits = { audio: [minutes * 60000, siteMinutes * 60000], research: [checks, siteChecks] }
+  const limits = {
+    audio: [minutes * 60000, siteMinutes * 60000],
+    research: [checks, siteChecks],
+    summary: [checks, siteChecks]
+  }
   if (Object.values(limits).flat().some(n => !Number.isSafeInteger(n) || n < 1)) {
     throw new Error('Invalid daily limits')
   }
@@ -27,15 +33,27 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
       PRIMARY KEY (owner, day, kind)
     );`)
 
+  const columns = db.prepare('PRAGMA table_info(history)').all().map(column => column.name)
+  for (const [name, type] of [['listening', 'TEXT'], ['position', 'INTEGER'], ['summary', 'TEXT']]) {
+    if (!columns.includes(name)) db.exec(`ALTER TABLE history ADD COLUMN ${name} ${type}`)
+  }
+  // Rows written before session tracking (including after a rollback) have no reliable grouping.
+  db.exec(`UPDATE history SET listening = strftime('%Y-%m-%dT%H:%M:%fZ', heard / 1000.0, 'unixepoch') || '/' || id
+      WHERE listening IS NULL;
+    CREATE INDEX IF NOT EXISTS by_listening ON history(owner, listening DESC);`)
+
   const debit = db.prepare(`INSERT INTO usage (owner, day, kind, amount) VALUES (?, ?, ?, ?)
     ON CONFLICT(owner, day, kind) DO UPDATE SET amount = usage.amount + excluded.amount
     WHERE usage.amount + excluded.amount <= ?`)
   const select = db.prepare('SELECT owner FROM identities WHERE subject=?')
   const insert = db.prepare('INSERT OR IGNORE INTO identities VALUES (?, ?)')
   const current = db.prepare('SELECT owner, expires FROM sessions WHERE digest=? AND expires>?')
-  const save = db.prepare('INSERT INTO history(owner, heard, excerpt, status, explanation, sources) VALUES(?,?,?,?,?,?)')
-  const recent = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources
-    FROM history WHERE owner=? AND id<? ORDER BY id DESC LIMIT 26`)
+  const save = db.prepare(`INSERT INTO history(owner, heard, excerpt, status, explanation, sources, listening, position)
+    VALUES(?,?,?,?,?,?,?,?)`)
+  const recent = db.prepare(`SELECT DISTINCT listening FROM history
+    WHERE owner=? AND listening<? ORDER BY listening DESC LIMIT 26`)
+  const sessionChecks = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources, listening, position, summary
+    FROM history WHERE owner=? AND listening=? ORDER BY heard, position`)
 
   return {
     login({ subject, gmail }, now) {
@@ -59,14 +77,21 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     revoke(digest) {
       db.prepare('DELETE FROM sessions WHERE digest=?').run(digest)
     },
-    save(owner, heard, excerpt, { status, explanation, sources }) {
+    save(owner, heard, excerpt, { status, explanation, sources }, listening = listeningId(heard), position = 0) {
       if (status === 'unavailable') return
-      save.run(owner, heard, excerpt, status, explanation, JSON.stringify(sources))
+      save.run(owner, heard, excerpt, status, explanation, JSON.stringify(sources), listening, position)
     },
-    history(owner, before = Number.MAX_SAFE_INTEGER) {
+    history(owner, before = 'Z') {
       const rows = recent.all(owner, before)
-      const items = rows.slice(0, 25).map(row => ({ ...row, sources: JSON.parse(row.sources) }))
-      return { items, next: rows.length > 25 ? items.at(-1).id : null }
+      const items = rows.slice(0, 25).flatMap(({ listening }) => sessionChecks.all(owner, listening))
+        .map(row => ({ ...row, sources: JSON.parse(row.sources) }))
+      return { items, next: rows.length > 25 ? rows[24].listening : null }
+    },
+    sessionChecks(owner, listening) {
+      return sessionChecks.all(owner, listening)
+    },
+    saveSummary(owner, id, summary) {
+      return db.prepare('UPDATE history SET summary=? WHERE owner=? AND id=?').run(summary, owner, id).changes === 1
     },
     clear(owner) {
       db.prepare('DELETE FROM history WHERE owner=?').run(owner)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { frameBytes, sampleRate, SpeechBuffer } from '../server/audio.js'
-import { liveSession, sampleSession } from '../server/session.js'
+import { liveSession } from '../server/session.js'
 import { parseEvidence } from '../server/provider.js'
 
 const quiet = Buffer.alloc(frameBytes)
@@ -272,29 +272,6 @@ test('exhausted daily research allowance stops capture before a paid check start
   await setImmediate()
   assert.deepEqual(charges, [['audio', 1100], ['research', 1]])
   assert.deepEqual(events.map(event => event.type), ['notice', 'stopped', 'done'])
-})
-
-test('stopping the sample finishes only cards already shown', async (t) => {
-  const firstClaim = Promise.withResolvers()
-  const done = Promise.withResolvers()
-  const events = []
-  const result = {
-    status: 'supported', explanation: 'Synthetic result', delayMs: 10,
-    source: { title: 'U.S. House', url: 'https://www.house.gov/the-house-explained' }
-  }
-  const sample = sampleSession([
-    { atMs: 0, text: 'First claim', result },
-    { atMs: 500, text: 'Second claim', result }
-  ], event => {
-    events.push(event.type)
-    if (event.type === 'claim') firstClaim.resolve()
-    if (event.type === 'done') done.resolve()
-  })
-  t.after(() => sample.close())
-  await firstClaim.promise
-  sample.stop()
-  await done.promise
-  assert.deepEqual(events, ['claim', 'stopped', 'result', 'done'])
 })
 
 function searchAnswer(text, annotations) {

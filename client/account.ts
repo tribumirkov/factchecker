@@ -1,11 +1,10 @@
-import { claimCard, type Check } from './card.js'
+import { appendSessions } from './history.js'
+import { localHistoryPage, saveLocalSummary, type HistoryPage, type HistoryItem } from './local-history.js'
 
 export function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
 
-type HistoryItem = Check & { heard: number; excerpt: string }
-type HistoryPage = { items: HistoryItem[]; next: number | null }
 type Config = { live: boolean; accounts: boolean; signedIn: boolean }
 
 async function request(path: string, method: string, body?: object) {
@@ -21,7 +20,10 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
   const response = await request('/config', 'GET')
   if (!response.ok) throw new Error('Settings unavailable')
   const config: Config = await response.json()
-  if (!config.accounts) return config
+  if (!config.accounts) {
+    setupHistory(localHistoryPage, true)
+    return config
+  }
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel('factchecker') : null
   const reload = () => {
     reset()
@@ -50,7 +52,13 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
     } catch { /* Keep the retry control visible. */ }
     say('Couldn’t log out. Check your connection and try again.')
   }
-  setupHistory(reload)
+  setupHistory(async (before, clear) => {
+    const cursor = before && !clear ? '?before=' + encodeURIComponent(before) : ''
+    const response = await request('/history' + cursor, clear ? 'DELETE' : 'GET')
+    if (response.status === 401) reload()
+    if (!response.ok) throw new Error('History unavailable')
+    return clear ? { items: [], next: null } : response.json()
+  })
   return config
 }
 
@@ -121,36 +129,55 @@ function setupEmail(changed: () => void) {
   }
 }
 
-function setupHistory(reload: () => void) {
+function setupHistory(getPage: (before: string | null, clear: boolean) => Promise<HistoryPage>, local = false) {
   const dialog = byId<HTMLDialogElement>('history')
   const saved = byId('saved')
   const status = byId('history-message')
   const more = byId<HTMLButtonElement>('more')
   const clear = byId<HTMLButtonElement>('clear-history')
   let version = 0
-  let next: number | null
+  let next: string | null
+  const pending = new Map<number, Promise<string>>()
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue
+      observer.unobserve(entry.target)
+      entry.target.dispatchEvent(new Event('summarize'))
+    }
+  }, { root: dialog })
+
+  async function generate(latest: HistoryItem, checks: HistoryItem[]) {
+    const input = local ? {
+      checks: checks.map(({ excerpt, status, explanation }) => ({
+        excerpt: excerpt.slice(0, 250), status, explanation: explanation.slice(0, 500)
+      }))
+    } : { listening: latest.listening, id: latest.id }
+    const response = await request('/history/summary', 'POST', input)
+    if (!response.ok) throw new Error('Summary unavailable')
+    const { summary } = await response.json()
+    if (local) await saveLocalSummary(latest.id, summary)
+    return summary
+  }
+
+  function summarize(latest: HistoryItem, checks: HistoryItem[]) {
+    const job = pending.get(latest.id) ?? generate(latest, checks).finally(() => pending.delete(latest.id))
+    pending.set(latest.id, job)
+    return job
+  }
 
   async function load(clearAll = false) {
     const current = ++version
     status.textContent = clearAll ? 'Deleting…' : 'Loading…'
     more.hidden = clear.hidden = true
     try {
-      const response = await request('/history' + (next && !clearAll ? '?before=' + next : ''), clearAll ? 'DELETE' : 'GET')
-      if (response.status === 401) return reload()
-      if (!response.ok) throw new Error()
-      const data: HistoryPage = await response.json()
+      const data = await getPage(next, clearAll)
       if (current !== version) return
       if (clearAll) {
+        observer.disconnect()
         saved.replaceChildren()
-        next = null
-      } else {
-        for (const result of data.items) {
-          const card = claimCard(result.excerpt, result.heard, true)
-          card.finish(result)
-          saved.append(card.item)
-        }
-        next = data.next
       }
+      appendSessions(saved, data.items, observer, summarize)
+      next = data.next
       status.textContent = saved.childElementCount ? '' : 'Your completed live checks will appear here.'
       more.hidden = !next
       clear.hidden = !saved.childElementCount
@@ -168,6 +195,7 @@ function setupHistory(reload: () => void) {
   byId('back').onclick = () => dialog.close()
   dialog.onclose = () => {
     version++
+    observer.disconnect()
     saved.replaceChildren()
   }
   more.onclick = () => void load()
