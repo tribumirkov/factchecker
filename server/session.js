@@ -1,5 +1,5 @@
 import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
-import { endsInPause, excerptStart } from './provider.js'
+import { claimSpans, endsInPause } from './provider.js'
 
 const transcriptionTimeout = 12000
 const selectionTimeout = 8000
@@ -17,12 +17,7 @@ export const socketLifetime = captureLimit + transcriptionTimeout + maxTranscrip
 
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
-  const spans = selection.claims.flatMap(claim => {
-    const offset = excerptStart(text, claim)
-    if (offset < 0 || !claim.excerpt.trim()) return []
-    const start = offset + claim.excerpt.search(/\S/u)
-    return [{ claim, start, end: start + claim.excerpt.trim().length }]
-  }).sort((a, b) => a.start - b.start)
+  const spans = claimSpans(text, selection.claims)
   let split = text.length
   if (atLimit && !selection.unfinished) {
     const overlaps = (end, next) => end > next && /[^\p{P}\s]/u.test(text.slice(next, end))
@@ -47,7 +42,7 @@ function locateClaims(text, selection, atLimit) {
   return { spans, split }
 }
 
-export function liveSession(provider, send, debit) {
+export function liveSession(provider, send, debit, connected = () => true) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
@@ -112,7 +107,17 @@ export function liveSession(provider, send, debit) {
     doneWhenSettled()
   }
 
+  function close() {
+    research.abort()
+    discard()
+    seen.clear()
+  }
+
   function hasAllowance(kind, amount) {
+    if (!connected()) {
+      close()
+      return false
+    }
     if (!debit) return true
     try {
       if (debit(kind, amount)) return true
@@ -186,6 +191,10 @@ export function liveSession(provider, send, debit) {
     releasePausedClaims(turn[0].atMs)
     const texts = await Promise.all(turn.map(part => part.transcript))
     if (signal.aborted) return {}
+    if (!connected()) {
+      close()
+      return {}
+    }
     const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
     if (unfinished) parts.unshift(...unfinished.parts.map(part => ({ ...part })))
     // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
@@ -204,12 +213,12 @@ export function liveSession(provider, send, debit) {
         const prefix = parts.slice(0, unfinished.parts.length).map(part => part.text).join(' ')
         held = {
           length: prefix.length,
-          excerpts: unfinished.slots.map(({ start, end }) => prefix.slice(start, end))
+          slots: unfinished.slots.map(({ start, end }) => ({ start, end: Math.min(end, prefix.length) }))
         }
       }
       const selection = await provider.select(current, previous,
         AbortSignal.any([signal, AbortSignal.timeout(selectionTimeout)]), held)
-      return { current, parts, selection }
+      return { current, parts, selection, held }
     } catch {
       return { current, failed: true }
     }
@@ -238,9 +247,9 @@ export function liveSession(provider, send, debit) {
     }
   }
 
-  function commit({ current, parts, selection, failed }, forcedEndMs) {
+  function commit({ current, parts, selection, failed, held }, forcedEndMs) {
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
-    const slots = unfinished?.slots ?? []
+    const slots = held?.slots ?? []
     unfinished = undefined
     if (!selection) {
       appendContext(current.trimEnd())
@@ -277,9 +286,9 @@ export function liveSession(provider, send, debit) {
         unfinished.waitMs = selection.ready && !endsInPause(current) ? quietMs : pauseMs
       }
     }
-    for (const { claim, start, end } of spans) {
+    for (const { claim, start, end, spoken } of spans) {
       if (capture.signal.aborted) break
-      const atMs = parts[position(start).i].atMs
+      const atMs = parts[position(spoken).i].atMs
       if (start >= split) {
         unfinished.checks.push({ claim, atMs })
         unfinished.slots.push({ start: start - split, end: end - split })
@@ -405,10 +414,6 @@ export function liveSession(provider, send, debit) {
       else if (quiet >= quietMs) previewTurn()
     },
     stop,
-    close() {
-      research.abort()
-      discard()
-      seen.clear()
-    }
+    close
   }
 }

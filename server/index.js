@@ -119,7 +119,7 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
         connection.send(JSON.stringify(event))
         if (event.type === 'done') connection.close()
       }
-      const session = liveSession(provider, send, debit)
+      const session = liveSession(provider, send, debit, () => connection.readyState === WebSocket.OPEN)
       const expiry = member && setTimeout(() => connection.terminate(),
         Math.min(member.expires, started + socketLifetime) - Date.now())
       connection.on('error', () => connection.terminate())

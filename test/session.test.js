@@ -634,10 +634,10 @@ test('an unfinished qualifier retains its held slot but never releases the weake
   const session = liveSession({
     transcribe: async () => parts.shift(),
     select: async (current, _previous, _signal, held) => {
-      slots.push(held?.excerpts)
+      slots.push(held?.slots.map(({ start, end }) => current.slice(start, end)))
       if (current === first) return selected(first)
       if (current.endsWith('by')) return { claims: [], unfinished: current }
-      const claims = [first + ' by 5%.', ...fresh].slice(0, 3 + (held?.excerpts.length ?? 0))
+      const claims = [first + ' by 5%.', ...fresh].slice(0, 3 + (held?.slots.length ?? 0))
       return { claims: claims.map(excerpt => ({ excerpt, claim: excerpt })), unfinished: '' }
     },
     verify: async claim => { checks.push(claim); return evidence }
@@ -660,7 +660,7 @@ test('the socket can deliver the final queued search when capture ends at the ho
   assert.ok(socketLifetime > 3600000 + 12000 + 3 * 8000 + 35000 + 35000)
 })
 
-for (const ending of ['Stop', 'close', 'limit']) {
+for (const ending of ['Stop', 'close', 'closing', 'limit']) {
   test('six reselected claims respect five concurrent searches and ' + ending, async t => {
     const opening = 'France, Spain and Germany belong to the EU...'
     const parts = ['Thank you.', opening, 'A rose. B fell. C grew.']
@@ -676,6 +676,7 @@ for (const ending of ['Stop', 'close', 'limit']) {
       if (ms === 35000) deadlines++
       return timeout(ms)
     })
+    let open = true
     const session = liveSession({
       transcribe: async () => parts.shift(),
       select: async text => ({ claims: text.includes('A rose') ? [...held, ...fresh] : held, unfinished: '' }),
@@ -683,7 +684,7 @@ for (const ending of ['Stop', 'close', 'limit']) {
     }, event => events.push(event), kind => {
       if (kind !== 'research') return true
       return ++charges < 6 || ending !== 'limit'
-    })
+    }, () => open)
     t.after(() => session.close())
     assert.equal(session.startedAt, undefined)
     const firstFrame = Date.parse('2026-02-28T23:59:50Z')
@@ -702,13 +703,14 @@ for (const ending of ['Stop', 'close', 'limit']) {
     assert.equal(events.filter(event => event.type === 'claim').length, 6)
     assert.ok(!events.some(event => event.type === 'done'))
     if (ending === 'close') session.close()
+    if (ending === 'closing') open = false
     gate.resolve(evidence)
     await setImmediate()
     assert.equal(calls.length, ending === 'Stop' ? 6 : 5)
     assert.equal(calls.at(-1), '2026-03-01')
     assert.equal(deadlines, calls.length)
-    assert.equal(charges, ending === 'close' ? 5 : 6)
-    if (ending !== 'close') {
+    assert.equal(charges, open && ending !== 'close' ? 6 : 5)
+    if (open && ending !== 'close') {
       const results = events.filter(event => event.type === 'result')
       assert.equal(results.length, 6)
       assert.equal(results.find(result => result.id === '6').status, ending === 'Stop' ? 'unclear' : 'unavailable')
@@ -716,6 +718,25 @@ for (const ending of ['Stop', 'close', 'limit']) {
     }
   })
 }
+
+test('a separator from an earlier clip stays in the exact quote without changing its date', async t => {
+  const parts = ['Bananas are berries...', 'Sales rose today.']
+  const excerpt = '... Sales rose today.'
+  const events = []
+  const dates = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => selected(excerpt),
+    verify: async (_claim, _signal, heardOn) => { dates.push(heardOn); return evidence }
+  }, event => { if (event.type === 'claim') events.push(event) })
+  t.after(() => session.close())
+  t.mock.method(Date, 'now', () => Date.parse('2026-02-28T23:59:55Z'))
+  microphone(t, session)(90, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(events, [{ type: 'claim', excerpt, id: '1', atMs: 8000 }])
+  assert.deepEqual(dates, ['2026-03-01'])
+})
 
 for (const separator of [' ', '...', '…', '。']) {
   test('a shared separator cannot join claims across a gap ' + JSON.stringify(separator), async t => {

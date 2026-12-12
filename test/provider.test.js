@@ -230,6 +230,23 @@ test('a repeated phrase in an unfinished claim cannot be borrowed from an earlie
   assert.deepEqual(result, { ready: false, claims: [], unfinished })
 })
 
+test('unselected context cannot take a slot from an actual held quote', async t => {
+  const context = 'Bananas are berries. '
+  const earlier = 'Bats are mammals...'
+  const fresh = 'Petals can be red.'
+  const prefix = context + earlier
+  const claims = [context.trim(), earlier, fresh].map(excerpt => ({ excerpt, claim: excerpt }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const held = { length: prefix.length, slots: [{ start: context.length, end: prefix.length }] }
+  const result = await openAIProvider('test').select(prefix + ' ' + fresh, '', undefined, held)
+  assert.deepEqual(result.claims, claims.slice(1))
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'
@@ -243,7 +260,7 @@ test('new facts can quote a held attribution without losing a selection slot', a
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  const held = { length: report.length, excerpts: [report] }
+  const held = { length: report.length, slots: [{ start: 0, end: report.length }] }
   const result = await openAIProvider('test').select(full, '', undefined, held)
   assert.deepEqual(result.claims, claims)
 })
