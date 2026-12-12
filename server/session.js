@@ -13,11 +13,12 @@ const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
 function wordStart(segments, index) {
   let start = segments.containing(index).index
-  // The segmenter splits compounds at dashes. Never separate a prefix like
-  // "non-" or a leading minus sign from the subject or number being qualified.
+  // A clip join can insert a space after a prefix or operator. Preserve
+  // compounds, fractions and numeric modifiers, stopping at sentence dashes.
   while (start > 0) {
-    const joiner = segments.containing(start - 1)
-    if (!/^[\p{Dash}\p{Pc}'’]+$/u.test(joiner.segment)) break
+    let joiner = segments.containing(start - 1)
+    if (!joiner.segment.trim()) joiner = segments.containing(joiner.index - 1)
+    if (!joiner || !/^[\p{Sm}\p{Sc}\p{Pc}'’/‐‑-]+$/u.test(joiner.segment)) break
     const before = segments.containing(joiner.index - 1)
     start = before?.isWordLike ? before.index : joiner.index
   }
@@ -32,15 +33,18 @@ function locateClaims(text, selection, atLimit) {
   }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
   let split = text.length
   if (atLimit && !selection.unfinished && endsInPause(text)) {
-    const segments = words.segment(text)
-    // Carry the entire token even if an excerpt begins after an attached prefix.
-    // Walk backwards so overlapping claims are held and released as a group.
+    // Resolve overlap using the actual quotes before expanding the carried
+    // word. A prefix cannot pull an independent earlier quote into the pause.
     for (let i = spans.length - 1; i >= 0; i--) {
       const { claim, start, end } = spans[i]
       const final = end > spans.at(-1).start
       if (end > split || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
-        split = wordStart(segments, start)
+        split = start
       }
+    }
+    if (split < text.length) {
+      const previousEnd = Math.max(0, ...spans.filter(span => span.end <= split).map(span => span.end))
+      split = Math.max(previousEnd, wordStart(words.segment(text), split))
     }
   }
   return { spans, split }

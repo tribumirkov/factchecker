@@ -267,6 +267,9 @@ for (const [opening, excerpts, carry] of [
   ['Non-smokers lived longer...', ['smokers lived longer']],
   ['Non‑English-speaking tourists arrived...', ['speaking tourists arrived']],
   ['−5 was the low...', ['5 was the low']],
+  ['<5% recovered...', ['5% recovered']],
+  ['≥ €12 was paid...', ['12 was paid']],
+  ['2/3 voted...', ['3 voted']],
   ['هل رويترز أعلنت أمس عن 30 حالة؟ ورويترز أعلنت أمس عن 30 حالة، آه…',
     ['رويترز أعلنت أمس عن 30 حالة'], 'ورويترز أعلنت أمس عن 30 حالة، آه…']
 ]) {
@@ -299,6 +302,19 @@ for (const [opening, excerpts, carry] of [
 }
 
 for (const { parts, claims, held, released, times } of [
+  {
+    parts: ['Thank you.', 'Non-', 'smokers lived longer...'],
+    claims: [{ excerpt: 'smokers lived longer', claim: 'Non-smokers lived longer.', paused: true }],
+    held: 'Non- smokers lived longer...', released: 0, times: [2400]
+  },
+  {
+    parts: ['Thank', 'you.', 'Chile produces copper—Brazil produces coffee...'],
+    claims: [
+      { excerpt: 'Chile produces copper', claim: 'Chile produces copper.', paused: false },
+      { excerpt: 'Brazil produces coffee', claim: 'Brazil produces coffee.', paused: true }
+    ],
+    held: 'Brazil produces coffee...', released: 1, times: [2400, 2400]
+  },
   {
     parts: ['Rome: It grew 5%...', 'Next, Paris:', 'It grew 5%...'],
     claims: [
