@@ -284,6 +284,8 @@ for (const prefix of ['', 'Mc']) {
 
 for (const [opening, excerpts, carry] of [
   ['Imports and exports rose 5%...', ['Imports and exports rose 5%...', 'Imports and exports rose 5%...']],
+  ['... France and Belgium both produced 2 million tons...',
+    ['France and Belgium both produced 2 million tons...', '... France and Belgium both produced 2 million tons...']],
   ['Paris, which is in France, grew by 3%...', ['which is in France', 'Paris, which is in France, grew by 3%']],
   ['Unemployment fell 5%...', ['employment fell 5%']],
   ['Non-smokers lived longer...', ['smokers lived longer']],

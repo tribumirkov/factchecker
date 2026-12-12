@@ -27,7 +27,7 @@ function locateClaims(text, selection, atLimit) {
       const { claim, start, end } = spans[i]
       const final = overlaps(end, spans.at(-1).start)
       if (overlaps(end, split) || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
-        split = start
+        split = Math.min(split, start)
       }
     }
     if (split < text.length) {

@@ -119,28 +119,40 @@ export function claimSpans(text, claims) {
     if (offset < 0 || firstWord < 0) return []
     const start = offset + claim.excerpt.search(/\S/u)
     return [{ claim, start, end: start + claim.excerpt.trim().length, spoken: offset + firstWord }]
-  }).sort((a, b) => a.spoken - b.spoken)
+  }).sort((a, b) => a.spoken - b.spoken || a.start - b.start)
 }
 
 function selectInOrder(text, claims, held) {
   const spans = claimSpans(text, claims)
   const boundary = held?.length ?? 0
-  const carried = new Set()
-  // Match actual outstanding quotes first, then shortened or extended ones.
-  // Earlier context alone never consumes a reservation. New facts quoting
-  // the same source can use the three slots for the new speech.
   const slots = held?.slots ?? []
-  const remaining = slots.filter(slot => {
-    const exact = spans.find(s => !carried.has(s) && s.start === slot.start && s.end === slot.end)
-    if (exact) carried.add(exact)
-    return !exact
-  })
-  for (const slot of remaining) {
-    const matches = spans.filter(s => !carried.has(s)
-      && /[^\p{P}\s]/u.test(text.slice(Math.max(slot.start, s.start), Math.min(slot.end, s.end))))
-    const match = matches.find(s => s.end <= boundary) ?? matches[0]
-    if (match) carried.add(match)
+  if (!slots.length) return spans.slice(0, 3).map(span => span.claim)
+
+  // Match each held slot at most once. When a broad quote occupies the only
+  // match for a nested quote, move it to another compatible slot if possible.
+  const candidates = new Map(spans.map(span => [span, slots.filter(slot =>
+    /[^\p{P}\s]/u.test(text.slice(Math.max(slot.start, span.start), Math.min(slot.end, span.end))))]))
+  const assigned = new Map()
+  function assign(span, visited) {
+    for (const slot of candidates.get(span)) {
+      if (visited.has(slot)) continue
+      visited.add(slot)
+      if (!assigned.has(slot) || assign(assigned.get(slot), visited)) {
+        assigned.set(slot, span)
+        return true
+      }
+    }
+    return false
   }
+  // Prefer verbatim matches, then other old facts. An extended quote may
+  // also represent a new assertion sharing the original attribution.
+  const rank = span => span.end > boundary ? 2 : candidates.get(span).some(slot =>
+    slot.start === span.start && slot.end === span.end) ? 0 : 1
+  for (const span of spans.toSorted((a, b) => rank(a) - rank(b))) {
+    if (assigned.size === slots.length) break
+    assign(span, new Set())
+  }
+  const carried = new Set(assigned.values())
   const fresh = spans.filter(s => s.end > boundary && !carried.has(s)).slice(0, 3)
   return spans.filter(s => carried.has(s) || fresh.includes(s)).map(s => s.claim)
 }

@@ -247,6 +247,26 @@ test('unselected context cannot take a slot from an actual held quote', async t 
   assert.deepEqual(result.claims, claims.slice(1))
 })
 
+test('broad and nested held excerpts each keep a matching assertion', async t => {
+  const first = 'In France, Paris is the capital'
+  const second = 'Lyon is the third largest city'
+  const prefix = first + ' and ' + second + '...'
+  const broad = { start: 0, end: prefix.length }
+  const nested = { start: first.indexOf('Paris'), end: first.length }
+  const claims = [first, second, 'A rose.', 'B fell.', 'C grew.'].map(excerpt => ({ excerpt, claim: excerpt }))
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const current = prefix + ' A rose. B fell. C grew.'
+  for (const slots of [[broad, nested], [nested, broad]]) {
+    const result = await openAIProvider('test').select(current, '', undefined, { length: prefix.length, slots })
+    assert.deepEqual(result.claims, claims)
+  }
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'
