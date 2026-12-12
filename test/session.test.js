@@ -584,6 +584,42 @@ test('a held assertion leaves space for three independent new checks', async t =
   assert.deepEqual(checks, facts.slice(0, 4))
 })
 
+test('a paused repetition keeps its own qualifier across a second forced cut', async t => {
+  const excerpt = 'Sales rose...'
+  const parts = ['Thank you.', excerpt, 'Again,', excerpt, 'by 5% in 2024.']
+  const checks = []
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { current } = JSON.parse(JSON.parse(body).input)
+    calls.push(current)
+    const claims = current.endsWith('2024.')
+      ? [{ excerpt: excerpt + ' by 5% in 2024.', claim: 'Sales rose 5% in 2024.', occurrence: 1, paused: false }]
+      : current.split(excerpt).slice(1).map((suffix, index, matches) => ({
+        excerpt, claim: 'Sales rose.', occurrence: index + 1, paused: index === matches.length - 1
+      }))
+    const text = JSON.stringify({ ready: false, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: openAIProvider('test').select,
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let turn = 0; turn < 2; turn++) {
+    speak(160, 0)
+    await setImmediate()
+  }
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.ok(calls.at(-1).includes(excerpt + ' by 5% in 2024.'))
+  assert.deepEqual(checks, ['Sales rose.', 'Sales rose 5% in 2024.'])
+})
+
 test('four shared claims can cross another forced cut and leave three slots for new speech', async t => {
   const report = 'The bureau reported yesterday'
   const one = report + ' that sales rose...'

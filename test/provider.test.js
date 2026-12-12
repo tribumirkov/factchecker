@@ -313,6 +313,44 @@ test('duplicate research claims cannot occupy a second reservation or a fresh sl
   assert.deepEqual(result.claims, [claims[0], claims[2], ...claims.slice(4)])
 })
 
+test('a different excerpt for an assigned claim can free a nested slot', async t => {
+  const prefix = 'Costs, profits, sales, revenue...'
+  const revenue = prefix.indexOf('revenue')
+  const slots = [{ start: 0, end: prefix.length }, { start: 0, end: prefix.indexOf('sales') },
+    { start: revenue, end: prefix.length }]
+  const claims = [
+    { excerpt: 'Costs', claim: 'Costs increased.' },
+    { excerpt: 'sales', claim: 'Sales increased.' },
+    { excerpt: 'profits', claim: 'Profits increased.' },
+    { excerpt: 'revenue', claim: 'Sales increased.' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: false, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(prefix + ' all increased.', '', undefined, { length: prefix.length, slots })
+  assert.deepEqual(result.claims, [claims[0], claims[2], claims[3]])
+})
+
+test('a duplicate with a leading separator cannot use the third slot in ordinary speech', async t => {
+  const claims = [
+    { excerpt: 'Sales rose.', claim: 'Sales rose.' },
+    { excerpt: 'Imports rose.', claim: 'Imports rose.' },
+    { excerpt: 'Exports rose.', claim: 'Exports rose.' },
+    { excerpt: '... Imports rose.', claim: 'Imports rose.' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select('Sales rose... Imports rose. Exports rose.', '')
+  assert.deepEqual(result.claims.map(item => item.claim), ['Sales rose.', 'Imports rose.', 'Exports rose.'])
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'

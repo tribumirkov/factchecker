@@ -17,7 +17,9 @@ export const socketLifetime = captureLimit + transcriptionTimeout + maxTranscrip
 
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
-  const spans = claimSpans(text, selection.claims)
+  const claims = atLimit && !selection.unfinished && selection.repeats
+    ? [...selection.claims, ...selection.repeats] : selection.claims
+  const spans = claimSpans(text, claims)
   let split = text.length
   if (atLimit && !selection.unfinished) {
     const overlaps = (end, next) => end > next && /[^\p{P}\s]/u.test(text.slice(next, end))

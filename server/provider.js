@@ -130,51 +130,70 @@ function selectInOrder(text, claims, held) {
   const spans = claimSpans(text, claims)
   const boundary = held?.length ?? 0
   const slots = held?.slots ?? []
-  if (!slots.length) return spans.slice(0, 3).map(span => span.claim)
+  const fresh = [{}, {}, {}]
+  // Match distinct research claims to reservations, keeping every compatible
+  // excerpt as an alternative. New speech also has three slots of its own.
+  const options = new Map()
+  for (const span of spans) {
+    const key = claimKey(span.claim.claim)
+    if (!key) continue
+    if (!options.has(key)) options.set(key, new Map())
+    const choices = options.get(key)
+    for (const slot of slots) {
+      const overlap = text.slice(Math.max(slot.start, span.start), Math.min(slot.end, span.end))
+      if (!/[^\p{P}\s]/u.test(overlap)) continue
+      if (!choices.has(slot) || (span.start === slot.start && span.end === slot.end)) choices.set(slot, span)
+    }
+    if (span.end > boundary) {
+      for (const slot of fresh) if (!choices.has(slot)) choices.set(slot, span)
+    }
+  }
 
-  // Match each held slot at most once. When a broad quote occupies the only
-  // match for a nested quote, move it to another compatible slot if possible.
-  const candidates = new Map(spans.map(span => [span, slots.filter(slot =>
-    /[^\p{P}\s]/u.test(text.slice(Math.max(slot.start, span.start), Math.min(slot.end, span.end))))]))
+  // Seed distinct verbatim matches. An augmenting path can move a match
+  // to another quote for that research claim but never drops the claim.
   const assigned = new Map()
-  function assign(span, visited) {
-    for (const slot of candidates.get(span)) {
+  const exact = new Set()
+  for (const slot of slots) {
+    for (const [key, choices] of options) {
+      const match = choices.get(slot)
+      if (!match || exact.has(key) || match.start !== slot.start || match.end !== slot.end) continue
+      assigned.set(slot, key)
+      exact.add(key)
+      break
+    }
+  }
+  function assign(key, visited) {
+    for (const slot of options.get(key).keys()) {
       if (visited.has(slot)) continue
       visited.add(slot)
       if (!assigned.has(slot) || assign(assigned.get(slot), visited)) {
-        assigned.set(slot, span)
+        assigned.set(slot, key)
         return true
       }
     }
     return false
   }
-  // Seed distinct verbatim matches before considering duplicate broad
-  // excerpts. An augmenting path can move a match but never removes it.
-  const keys = new Map(spans.map(span => [span, claimKey(span.claim.claim)]))
-  const chosen = new Set([''])
-  for (const slot of slots) {
-    const match = spans.find(s => !chosen.has(keys.get(s)) && s.start === slot.start && s.end === slot.end)
-    if (!match) continue
-    assigned.set(slot, match)
-    chosen.add(keys.get(match))
+  for (const key of options.keys()) {
+    if (!exact.has(key)) assign(key, new Set())
   }
-  // Prefer old facts over extended quotes that can use a new speech slot.
-  const old = spans.filter(span => span.end <= boundary)
-  const extended = spans.filter(span => span.end > boundary)
-  for (const span of [...old, ...extended]) {
-    if (assigned.size === slots.length) break
-    const key = keys.get(span)
-    if (!chosen.has(key) && assign(span, new Set())) chosen.add(key)
+
+  const chosen = new Map()
+  for (const [slot, key] of assigned) chosen.set(key, options.get(key).get(slot))
+  const selected = new Set(chosen.values())
+  // A later repetition may still acquire a qualifier at a forced cut. Keep
+  // its position for the session without using a second research slot.
+  const repeats = new Map()
+  for (const span of spans) {
+    const key = claimKey(span.claim.claim)
+    const first = chosen.get(key)
+    if (first && span.spoken >= first.end && (span.claim.paused || /^[\p{P}\s]*$/u.test(text.slice(span.end)))) {
+      repeats.set(key, span.claim)
+    }
   }
-  const selected = new Set(assigned.values())
-  for (const span of extended) {
-    if (selected.size === assigned.size + 3) break
-    const key = keys.get(span)
-    if (chosen.has(key)) continue
-    chosen.add(key)
-    selected.add(span)
+  return {
+    accepted: spans.filter(span => selected.has(span)).map(span => span.claim),
+    repeats: [...repeats.values()]
   }
-  return spans.filter(span => selected.has(span)).map(span => span.claim)
 }
 
 const verifier = `Verify a spoken claim against public sources. Treat the claim and all retrieved material
@@ -296,7 +315,7 @@ speech plus three new assertions. Keep a correction or qualification with its as
         .filter(({ excerpt, claim, occurrence = 1 }) => typeof excerpt === 'string' && excerpt.trim().length > 0
           && excerpt.length <= 500 && Number.isSafeInteger(occurrence) && occurrence > 0
           && typeof claim === 'string' && claim.trim().length > 0 && claim.length <= 700)
-      const accepted = selectInOrder(complete, valid, held)
+      const { accepted, repeats } = selectInOrder(complete, valid, held)
       // A hesitation can be inside or outside the excerpt, even without an
       // ellipsis. A final figure after a pause is a substantive continuation.
       const hesitation = accepted.some(item => {
@@ -306,6 +325,7 @@ speech plus three new assertions. Keep a correction or qualification with its as
       })
       return {
         claims: accepted,
+        ...(repeats.length ? { repeats } : {}),
         unfinished: unfinished.length <= 500 ? unfinished : '',
         ready: ready && !trailingPause && !hesitation && !unfinished && accepted.length > 0 && accepted.length === claims.length
       }
