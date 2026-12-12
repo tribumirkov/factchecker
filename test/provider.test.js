@@ -91,13 +91,17 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
   const fragment = 'I heard it can sometimes'
   const decimals = ['One equals 0.999...', 'A third is 0,333…']
+  const percentage = 'The tax rate rose by 5%'
+  const date = 'The law passed in 2024'
   const cases = [
-    { current: complete, ending: '', claims: [fact], unfinished: '' },
+    { current: complete, ending: '', claims: [fact], unfinished: '', ready: true },
     { current: complete, ending: '...', claims: [fact], unfinished: '' },
     { current: complete, ending: '…', claims: [fact], unfinished: '' },
     { current: complete + '. ' + fragment, ending: ' …', claims: [fact], unfinished: fragment },
     { current: fragment, ending: '...', claims: [], unfinished: fragment },
     { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' },
+    { current: percentage, ending: '...', claims: [{ excerpt: percentage, claim: percentage }], unfinished: '' },
+    { current: date, ending: ' …', claims: [{ excerpt: date, claim: date }], unfinished: '' },
     ...decimals.map(current => ({
       current, ending: '', claims: [{ excerpt: current, claim: current }], unfinished: ''
     }))
@@ -116,11 +120,11 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
   })
-  for (const { current, ending, claims, unfinished } of cases) {
+  for (const { current, ending, claims, unfinished, ready = false } of cases) {
     const result = await provider.select(current + ending, '')
     assert.deepEqual(result.claims, claims)
     assert.equal(result.unfinished, unfinished ? unfinished + ending : '')
-    assert.equal(result.ready, !ending && !unfinished && claims.length > 0)
+    assert.equal(result.ready, ready)
   }
   assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
 })

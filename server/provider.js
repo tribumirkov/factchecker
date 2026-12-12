@@ -146,9 +146,11 @@ export function openAIProvider(apiKey) {
     },
 
     async select(transcript, previous, signal) {
-      // Hide a pause after a word, but keep numeric notation such as 0.999...
-      // Any unfinished tail must still be a suffix of the original transcript.
-      const current = transcript.replace(/(^|[\p{L}\p{M}])\s*(?:\.{3,}|…+)$/u, '$1')
+      // Hide a trailing pause from the selector unless it could mark a repeating decimal.
+      // In either case leave time for a continuation before starting research.
+      const ellipsis = /(?:\.{3,}|…+)$/u.exec(transcript)
+      const words = ellipsis ? transcript.slice(0, ellipsis.index).trimEnd() : transcript
+      const current = /[.,٫]\p{Nd}+$/u.test(words) ? transcript : words
       if (!current) return { claims: [], unfinished: '', ready: false }
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
@@ -175,8 +177,7 @@ export function openAIProvider(apiKey) {
       return {
         claims: accepted,
         unfinished: unfinished.length <= 500 ? unfinished : '',
-        // A speaker can still qualify or correct a complete thought during the pause.
-        ready: ready && current === transcript && !unfinished
+        ready: ready && !ellipsis && !unfinished
           && accepted.length > 0 && accepted.length === claims.length
       }
     },
