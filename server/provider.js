@@ -150,7 +150,8 @@ export function openAIProvider(apiKey) {
       // In either case leave time for a continuation before starting research.
       const ellipsis = /(?:\.{3,}|…+)$/u.exec(transcript)
       const words = ellipsis ? transcript.slice(0, ellipsis.index).trimEnd() : transcript
-      const current = /[.,٫]\p{Nd}+$/u.test(words) ? transcript : words
+      const fractionalDigits = /[.,٫]\p{Nd}[\p{Nd}\p{Zs}'’_]*$/u
+      const current = fractionalDigits.test(words) ? transcript : words
       if (!current) return { claims: [], unfinished: '', ready: false }
       const response = await request('responses', {
         model: 'gpt-4.1-mini',

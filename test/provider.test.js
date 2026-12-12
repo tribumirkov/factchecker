@@ -90,7 +90,7 @@ test('a trailing pause leaves the words intact and preserves an exact unfinished
   const complete = 'I heard lakes can sometimes look pink in Australia'
   const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
   const fragment = 'I heard it can sometimes'
-  const decimals = ['One equals 0.999...', 'A third is 0,333…']
+  const decimals = ['One equals 0.999...', 'A third is 0,333…', 'One equals 0.999\u202f999…']
   const percentage = 'The tax rate rose by 5%'
   const date = 'The law passed in 2024'
   const cases = [
