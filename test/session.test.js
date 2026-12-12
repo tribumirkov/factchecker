@@ -218,6 +218,27 @@ for (const ending of ['continuation', ...hesitations, 'quiet', 'Stop', 'disconne
   })
 }
 
+test('an earlier ellipsis leaves a separate trailing hesitation open to a qualification', async t => {
+  const parts = ['Well...', 'the party', 'won, um.', '80% of the vote.']
+  const checks = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, _previous, _signal, { atLimit }) => atLimit
+      ? { claims: [{ excerpt: 'the party won', claim: 'The party won.', paused: true }], ready: false, unfinished: '' }
+      : selected(current),
+    verify: async claim => { checks.push(claim); return evidence }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  for (let clip = 0; clip < 3; clip++) speak(5, 7)
+  await setImmediate()
+  assert.deepEqual(checks, [])
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(checks, ['Well... the party won, um 80% of the vote.'])
+})
+
 for (const name of ['Donald', 'McDonald']) {
   test('a question about ' + name + ' cannot take the later paused claim’s timestamp', async t => {
     const parts = ['Is it true ' + name + ' won 80%?', 'Yes,', 'Donald won 80%, um...']

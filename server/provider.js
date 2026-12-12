@@ -205,15 +205,24 @@ export function openAIProvider(apiKey) {
       const schema = askPause ? pauseSchema : claimsSchema
       let instructions = trailingPause ? selector + pauseGuidance : selector
       if (askPause) instructions += `
-Only the last assertion can be paused. Set paused false for earlier assertions.
-If there is an ellipsis, classify what follows the last ellipsis in current, even if the excerpt
-includes those words. Set paused true only if the assertion leads into that pause and just
-punctuation or hesitation follows ("... um." or "… 嗯。"). In that case set ready false.
-Set paused false if substantive speech resumes ("... in 2021." or "... in Berlin.").
-Without an ellipsis, set paused true if only hesitation or punctuation follows the assertion.`
+Classify the end of the final assertion. Ignore earlier pauses, including ellipses before
+or inside the assertion. Set paused false for all earlier assertions.
+Set paused true and ready false if the final assertion ends in an ellipsis or hesitation
+and only punctuation or hesitation follows, even if the excerpt includes the hesitation.
+"Well... the party won, um.", "Sales grew 5%... um." and "Sales grew 5%… 嗯。" are paused.
+"Sales grew 5%... in 2021." and "Sales grew 5%... in Berlin." end with substantive words,
+so set paused false. Set paused false if a separate thought follows the assertion.`
+      instructions += finalCheck
+      if (askPause) instructions += `
+Return every complete paused assertion in claims. Only omit the filler itself. A pause does
+not make the assertion unfinished. For example:
+Input "Well... sales rose, um."
+Output {"claims":[{"excerpt":"sales rose","claim":"Sales rose (company and period unspecified).","occurrence":1,"paused":true}],"unfinished":"","ready":false}
+Input "Sales rose... by 5% in 2021."
+Output {"claims":[{"excerpt":"Sales rose... by 5% in 2021.","claim":"Sales rose by 5% in 2021 (company unspecified).","occurrence":1,"paused":false}],"unfinished":"","ready":true}`
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
-        instructions: instructions + finalCheck,
+        instructions,
         temperature: 0,
         input: JSON.stringify({ previous, current }),
         max_output_tokens: 650,
