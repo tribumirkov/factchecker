@@ -17,6 +17,7 @@ export class SpeechBuffer {
   #framesSeen = 0
 
   get active() { return this.#frames.length > 0 }
+  get activeSinceMs() { return this.active ? this.#start : undefined }
 
   push(frame) {
     const atMs = this.#framesSeen++ * frameMs

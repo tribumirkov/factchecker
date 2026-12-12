@@ -9,6 +9,12 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
+function onlyHesitation(text) {
+  // An excerpt can omit filled pauses. Other words belong to a separate thought.
+  return text.split(/[\s,，、.…—-]+/u).every(word =>
+    !word || /^(?:u+h+|[ueä]+h*m+|[äe]+h+|h*m+|e+r+m*)$/iu.test(word))
+}
+
 export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
@@ -155,8 +161,8 @@ export function liveSession(provider, send, debit) {
   function releasePausedClaim(nextAtMs) {
     if (!unfinished?.claim) return
     if (nextAtMs === undefined) {
-      if (handling || pending.length || speech.active) return
-      nextAtMs = stopped ? Infinity : receivedFrames * frameMs
+      if (handling) return
+      nextAtMs = pending[0]?.atMs ?? speech.activeSinceMs ?? (stopped ? Infinity : receivedFrames * frameMs)
     }
     if (nextAtMs - unfinished.endMs < pauseMs) return
     const { claim, text, atMs } = unfinished
@@ -172,9 +178,7 @@ export function liveSession(provider, send, debit) {
     let paused
     if (forcedEndMs !== undefined && last && !selection.unfinished && endsInPause(current)) {
       const start = current.lastIndexOf(last.excerpt)
-      // The exact excerpt may omit a hesitation after the last spoken word.
-      const after = current.slice(start + last.excerpt.length).replace(/[.…]+$/u, '')
-      if (start >= 0 && !/[.!?。！？]/u.test(after)) {
+      if (start >= 0 && onlyHesitation(current.slice(start + last.excerpt.length))) {
         split = start
         paused = last
       }
@@ -257,7 +261,7 @@ export function liveSession(provider, send, debit) {
   function transcribe(segment) {
     if (waiting >= maxTranscriptsWaiting) {
       send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
-      flush()
+      flush(pending.at(-1)?.endMs)
       // Process the break in speech order, including when a selection is in flight.
       if (turns.at(-1)?.gapAtMs === undefined) turns.push({ gapAtMs: segment.atMs })
       void drain()
