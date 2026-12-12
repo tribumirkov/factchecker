@@ -8,12 +8,56 @@ const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
 
+function claimKey(claim) {
+  // Tokenize units separately so “5 %” matches “5%”, while €5, $5 and >5 stay distinct.
+  const tokens = claim.normalize('NFKC')
+    .replace(/[−–—‐‑]/gu, '-')
+    .replace(/(?<=[\p{L}\p{N}])-(?=\p{L})/gu, ' ')
+    .replace(/\b([A-Z]{2,})-(?=\p{N})/gu, '$1 ')
+    .match(/[\p{L}\p{M}]+|[.,٫]?\p{N}+(?:[.,:/’'٫٬]\p{N}+)*|[\p{Sc}\p{Sm}%‰٪-]/gu)
+  // Units following a quantity can be case-sensitive, for example Mbps and MBps.
+  return tokens?.map((token, i) => i && /\p{N}$/u.test(tokens[i - 1]) ? token : token.toLowerCase()).join(' ')
+}
+
+const words = new Intl.Segmenter(undefined, { granularity: 'word' })
+
+function inSpeechOrder(text, claims) {
+  if (!claims.length) return []
+  // Never start or end inside a word or quantity, including its sign and percentage.
+  const boundaries = new Set([text.length])
+  for (const { index } of words.segment(text)) boundaries.add(index)
+  const numbers = /(?:[+−<>≤≥=\p{Sc}-]{1,3}\s*)?[.,٫]?\p{N}+(?:[.,:/’'٫٬\u00a0\u202f]\p{N}+)*(?:\s*[%‰٪])?/gu
+  for (const { 0: number, index } of text.matchAll(numbers)) {
+    for (let i = 1; i < number.length; i++) boundaries.delete(index + i)
+  }
+  // At most three claims. Try each order, placing each quote at its first free occurrence.
+  // Prefer the selector's order on ties, but keep the largest set of non-overlapping quotes.
+  function place(remaining, cursor) {
+    let best = []
+    for (const claim of remaining) {
+      const { excerpt } = claim
+      let start = text.indexOf(excerpt, cursor)
+      while (start >= 0 && (!boundaries.has(start) || !boundaries.has(start + excerpt.length))) {
+        start = text.indexOf(excerpt, start + 1)
+      }
+      if (start < 0) continue
+      const rest = place(remaining.filter(other => other !== claim), start + excerpt.length)
+      if (rest.length + 1 > best.length) best = [{ claim, start }, ...rest]
+      if (best.length === remaining.length) break
+    }
+    return best
+  }
+  return place(claims.slice(0, 3), 0)
+}
+
 export function liveSession(provider, send, debit) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
   const turns = []
+  // Deduplicate searches across the talk. Only cards since the last gap can be qualified.
   const seen = new Set()
+  const issued = new Map()
   let pending = []
   let waiting = 0
   let handling = false
@@ -36,6 +80,8 @@ export function liveSession(provider, send, debit) {
     preview = undefined
     previous = ''
     unfinished = undefined
+    seen.clear()
+    issued.clear()
   }
 
   function doneWhenSettled() {
@@ -75,21 +121,23 @@ export function liveSession(provider, send, debit) {
     return false
   }
 
-  function check({ claim, excerpt }, atMs) {
+  function check({ claim, excerpt, followUpTo }, atMs) {
     if (claimNumber >= maxClaims) {
       send({ type: 'notice', message: 'This session reached its claim limit.' })
       discard()
       return
     }
 
-    const key = claim.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+    const key = claimKey(claim)
     if (!key || seen.has(key)) return
     if (inFlight < maxResearchInFlight && !hasAllowance('research', 1)) return
-    seen.add(key)
     const id = String(++claimNumber)
-    send({ type: 'claim', id, excerpt, atMs })
+    const card = { type: 'claim', id, excerpt, atMs }
+    // A retry can repeat just the fragment, without a new correction or parent ID.
+    if (followUpTo || issued.get(key)?.isFollowUp) card.followUp = claim
+    send(card)
+    issued.set(key, { id, claim, excerpt, isFollowUp: Boolean(card.followUp) })
     if (inFlight >= maxResearchInFlight) {
-      seen.delete(key)
       send({
         type: 'result', id, status: 'unavailable', sources: [],
         explanation: 'Too many checks were in progress. This check could not start.'
@@ -97,6 +145,7 @@ export function liveSession(provider, send, debit) {
       return
     }
 
+    seen.add(key)
     inFlight++
     const deadline = AbortSignal.timeout(researchTimeout)
     provider.verify(claim, AbortSignal.any([research.signal, deadline]))
@@ -131,22 +180,27 @@ export function liveSession(provider, send, debit) {
     }
     const current = parts.map(part => part.text).join(' ')
     // A missing span could change the meaning of either side of the gap.
-    if (texts.some(text => !text)) return { current }
+    if (texts.some(text => !text)) return { current, gap: true }
     try {
       if (draft) draft.selecting = true
-      const selection = await provider.select(current, previous,
-        AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+      const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
+        seen.has(key) ? { id, claim } : { id, claim, excerpt, retryable: true })
+      const { claims, ready, unfinished: tail } = await provider.select(current, previous,
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]), cards)
+      const spans = inSpeechOrder(current.slice(0, current.length - tail.length), claims)
+      const selection = { spans, unfinished: tail, ready: ready && spans.length > 0 && spans.length === claims.length }
       return { current, parts, selection }
     } catch {
       return { current, failed: true }
     }
   }
 
-  function commit({ current, parts, selection, failed }) {
+  function commit({ current, parts, selection, failed, gap }) {
+    if (gap) issued.clear()
     if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
     const split = current.length - (selection?.unfinished.length ?? 0)
-    const complete = current.slice(0, split).trimEnd()
-    if (complete) previous = previous ? previous + '\n' + complete : complete
+    const transcript = current.slice(0, split).trimEnd()
+    if (transcript) previous = previous ? previous + '\n' + transcript : transcript
     unfinished = undefined
     if (!selection) return
 
@@ -160,9 +214,9 @@ export function liveSession(provider, send, debit) {
     }
 
     if (selection.unfinished) unfinished = { text: selection.unfinished, atMs: heardAt(split) }
-    for (const claim of selection.claims) {
+    for (const { claim, start } of selection.spans) {
       if (capture.signal.aborted) break
-      check(claim, heardAt(current.indexOf(claim.excerpt)))
+      check(claim, heardAt(start))
     }
   }
 
@@ -171,7 +225,11 @@ export function liveSession(provider, send, debit) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft } = turns.shift()
+        const { turn, draft, gap } = turns.shift()
+        if (gap) {
+          commit({ current: '[missing audio]', gap: true })
+          continue
+        }
         try {
           const result = await (draft ?? selectTurn(turn, capture.signal))
           if (!capture.signal.aborted) commit(result)
@@ -215,6 +273,8 @@ export function liveSession(provider, send, debit) {
     if (waiting >= maxTranscriptsWaiting) {
       send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
       flush()
+      // Apply the break after queued speech, before the next accepted segment.
+      if (!turns.at(-1)?.gap) turns.push({ gap: true })
       return
     }
     if (!hasAllowance('audio', segment.durationMs)) return
@@ -268,7 +328,6 @@ export function liveSession(provider, send, debit) {
     close() {
       research.abort()
       discard()
-      seen.clear()
     }
   }
 }

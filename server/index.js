@@ -110,7 +110,8 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           const claim = claims.get(event.id)
           claims.delete(event.id)
           try {
-            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt, event, listening, Number(claim.id))
+            accounts.store.save(member.owner, started + claim.atMs, claim.excerpt,
+              { ...event, followUp: claim.followUp }, listening, Number(claim.id))
           } catch {
             connection.send(JSON.stringify({ type: 'notice', message: 'A check could not be saved to history.' }))
           }

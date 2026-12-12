@@ -148,8 +148,8 @@ function setupHistory(getPage: (before: string | null, clear: boolean) => Promis
 
   async function generate(latest: HistoryItem, checks: HistoryItem[]) {
     const input = local ? {
-      checks: checks.map(({ excerpt, status, explanation }) => ({
-        excerpt: excerpt.slice(0, 250), status, explanation: explanation.slice(0, 500)
+      checks: checks.map(({ excerpt, followUp, status, explanation }) => ({
+        excerpt: (followUp ?? excerpt).slice(0, 700), status, explanation: explanation.slice(0, 500)
       }))
     } : { listening: latest.listening, id: latest.id }
     const response = await request('/history/summary', 'POST', input)

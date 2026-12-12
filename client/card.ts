@@ -1,11 +1,29 @@
-import type { Source, Status } from './events.js'
+import type { ClaimText, Source, Status } from './events.js'
 
 export type Check = { status: Status; explanation: string; sources: Source[] }
 const labels: Record<Status, string> = {
   supported: '✓ Supported', contradicted: '✕ Contradicted', unclear: '? Unclear', unavailable: 'Couldn’t check'
 }
 
-export function claimCard(excerpt: string, atMs: number, saved = false) {
+function statement({ excerpt, followUp }: ClaimText) {
+  const quote = document.createElement('blockquote')
+  quote.dir = 'auto'
+  quote.textContent = '“' + excerpt + '”'
+  if (!followUp) return quote
+
+  // Only the new words are a quotation. The complete assertion is a paraphrase.
+  const group = document.createElement('div')
+  group.className = 'follow-up'
+  const label = document.createElement('span')
+  label.textContent = 'Follow-up'
+  const claim = document.createElement('p')
+  claim.dir = 'auto'
+  claim.textContent = followUp
+  group.append(label, claim, quote)
+  return group
+}
+
+export function claimCard(text: ClaimText, atMs: number, saved = false) {
   const item = document.createElement('li')
   item.className = 'card'
   const head = document.createElement('div')
@@ -28,10 +46,8 @@ export function claimCard(excerpt: string, atMs: number, saved = false) {
     time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   }
   head.append(verdict, time)
-  const quote = document.createElement('blockquote')
-  quote.dir = 'auto'
-  quote.textContent = '“' + excerpt + '”'
-  item.append(head, quote)
+  const body = statement(text)
+  item.append(head, body)
 
   function finish({ status, explanation, sources }: Check) {
     verdict.dataset.status = status
@@ -70,10 +86,10 @@ export function claimCard(excerpt: string, atMs: number, saved = false) {
     const names = document.createElement('span')
     names.className = 'domains'
     names.textContent = [...hosts].join(' · ')
-    summary.append(head, quote, brief, names)
+    summary.append(head, body, brief, names)
     details.append(summary, full)
     item.append(details)
   }
 
-  return { item, verdict, finish }
+  return { item, verdict, finish, excerpt: text.excerpt, followUp: text.followUp }
 }
