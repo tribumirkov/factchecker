@@ -10,10 +10,12 @@ const maxClaims = 300
 
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
-  const spans = selection.claims.map(claim => {
-    const start = excerptStart(text, claim)
-    return { claim, start, end: start + claim.excerpt.length }
-  }).filter(span => span.start >= 0).sort((a, b) => a.start - b.start)
+  const spans = selection.claims.flatMap(claim => {
+    const offset = excerptStart(text, claim)
+    if (offset < 0 || !claim.excerpt.trim()) return []
+    const start = offset + claim.excerpt.search(/\S/u)
+    return [{ claim, start, end: start + claim.excerpt.trim().length }]
+  }).sort((a, b) => a.start - b.start)
   let split = text.length
   if (atLimit && !selection.unfinished) {
     // First group overlapping quotes. Then carry their uncommitted sentence
@@ -49,6 +51,7 @@ export function liveSession(provider, send, debit) {
   let stopped = false
   let done = false
   let inFlight = 0
+  let queuedCheck
   let claimNumber = 0
   let previous = ''
   let unfinished
@@ -87,6 +90,13 @@ export function liveSession(provider, send, debit) {
     clearContext()
     speech.clear()
     capture.abort()
+    if (queuedCheck && !research.signal.aborted) {
+      send({
+        type: 'result', id: queuedCheck.id, status: 'unavailable', sources: [],
+        explanation: 'This check could not start before the session limit.'
+      })
+    }
+    queuedCheck = undefined
     turns.length = 0
     pending = []
     doneWhenSettled()
@@ -117,7 +127,19 @@ export function liveSession(provider, send, debit) {
     seen.add(key)
     const id = String(++claimNumber)
     send({ type: 'claim', id, excerpt, atMs })
+    const request = { id, key, claim, deadline: AbortSignal.timeout(researchTimeout) }
     if (inFlight >= maxResearchInFlight) {
+      // A reselection can yield three held and three new assertions at once.
+      if (!queuedCheck) {
+        queuedCheck = request
+        request.deadline.addEventListener('abort', () => {
+          if (queuedCheck !== request) return
+          queuedCheck = undefined
+          seen.delete(key)
+          send({ type: 'result', id, status: 'unavailable', sources: [], explanation: 'The source check took too long.' })
+        }, { once: true })
+        return
+      }
       seen.delete(key)
       send({
         type: 'result', id, status: 'unavailable', sources: [],
@@ -126,8 +148,11 @@ export function liveSession(provider, send, debit) {
       return
     }
 
+    startResearch(request)
+  }
+
+  function startResearch({ id, key, claim, deadline }) {
     inFlight++
-    const deadline = AbortSignal.timeout(researchTimeout)
     provider.verify(claim, AbortSignal.any([research.signal, deadline]))
       .then(result => {
         if (!research.signal.aborted) send({ type: 'result', id, ...result })
@@ -142,6 +167,11 @@ export function liveSession(provider, send, debit) {
       })
       .finally(() => {
         inFlight--
+        if (queuedCheck && !capture.signal.aborted && hasAllowance('research', 1)) {
+          const next = queuedCheck
+          queuedCheck = undefined
+          startResearch(next)
+        }
         doneWhenSettled()
       })
   }
@@ -235,8 +265,7 @@ export function liveSession(provider, send, debit) {
     }
     for (const { claim, start } of spans) {
       if (capture.signal.aborted) break
-      const spoken = start + claim.excerpt.search(/\S/u)
-      const atMs = parts[position(spoken).i].atMs
+      const atMs = parts[position(start).i].atMs
       if (start >= split) unfinished.checks.push({ claim, atMs })
       else check(claim, atMs)
     }
@@ -298,6 +327,7 @@ export function liveSession(provider, send, debit) {
   }
 
   function transcribe(segment) {
+    if (segment.missing && !handling && !pending.length && !unfinished) return
     if (segment.missing || waiting >= maxTranscriptsWaiting) {
       if (!segment.missing) send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
       flush(pending.at(-1)?.endMs)

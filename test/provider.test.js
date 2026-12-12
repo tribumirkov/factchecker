@@ -229,6 +229,24 @@ test('a repeated phrase in an unfinished claim cannot be borrowed from an earlie
   assert.deepEqual(result, { ready: false, claims: [], unfinished })
 })
 
+test('new facts can quote a held attribution without losing a selection slot', async t => {
+  const report = 'Reuters reported yesterday that sales increased...'
+  const full = report + ' and profits fell.'
+  const claims = [
+    { excerpt: report, claim: 'Reuters reported yesterday that sales increased.' },
+    { excerpt: full, claim: 'Reuters reported yesterday that profits fell.' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const held = { length: report.length, excerpts: [report] }
+  const result = await openAIProvider('test').select(full, '', undefined, held)
+  assert.deepEqual(result.claims, claims)
+})
+
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
   const current = 'The school is open. Costs fell by'
   const complete = { excerpt: 'The school is open.', claim: 'The school is open.' }

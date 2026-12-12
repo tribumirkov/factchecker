@@ -582,6 +582,91 @@ test('a held assertion leaves space for three independent new checks', async t =
   assert.deepEqual(checks, facts.slice(0, 4))
 })
 
+for (const ending of ['Stop', 'close', 'limit']) {
+  test('six reselected claims respect five concurrent searches and ' + ending, async t => {
+    const opening = 'France, Spain and Germany belong to the EU...'
+    const parts = ['Thank you.', opening, 'A rose. B fell. C grew.']
+    const held = ['France', 'Spain', 'Germany'].map(name => ({ excerpt: opening, claim: name + ' belongs to the EU.' }))
+    const fresh = ['A rose.', 'B fell.', 'C grew.'].map(excerpt => ({ excerpt, claim: excerpt }))
+    const gate = Promise.withResolvers()
+    const calls = []
+    const events = []
+    let charges = 0
+    const session = liveSession({
+      transcribe: async () => parts.shift(),
+      select: async text => ({ claims: text.includes('A rose') ? [...held, ...fresh] : held, unfinished: '' }),
+      verify: async claim => { calls.push(claim); return gate.promise }
+    }, event => events.push(event), kind => {
+      if (kind !== 'research') return true
+      return ++charges < 6 || ending !== 'limit'
+    })
+    t.after(() => session.close())
+    const speak = microphone(t, session)
+    speak(160, 0)
+    await setImmediate()
+    speak(5, 0)
+    session.stop()
+    await setImmediate()
+    assert.equal(calls.length, 5)
+    assert.equal(charges, 5)
+    assert.equal(events.filter(event => event.type === 'claim').length, 6)
+    assert.ok(!events.some(event => event.type === 'done'))
+    if (ending === 'close') session.close()
+    gate.resolve(evidence)
+    await setImmediate()
+    assert.equal(calls.length, ending === 'Stop' ? 6 : 5)
+    assert.equal(charges, ending === 'close' ? 5 : 6)
+    if (ending !== 'close') {
+      const results = events.filter(event => event.type === 'result')
+      assert.equal(results.length, 6)
+      assert.equal(results.find(result => result.id === '6').status, ending === 'Stop' ? 'unclear' : 'unavailable')
+      assert.equal(events.at(-1).type, 'done')
+    }
+  })
+}
+
+test('whitespace shared by adjacent quotes cannot join their claims across a gap', async t => {
+  const parts = ['Thank you.', 'Bananas are berries. Sales grew 5%...']
+  const cards = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => ({
+      claims: ['Bananas are berries. ', ' Sales grew 5%...'].map(excerpt => ({ excerpt, claim: excerpt })), unfinished: ''
+    }),
+    verify: async () => evidence
+  }, event => { if (event.type === 'claim') cards.push(event.excerpt) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(160, 0)
+  await setImmediate()
+  speak(2, 7)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(cards, ['Bananas are berries. '])
+})
+
+test('a short lost word breaks unfinished speech even after several seconds', async t => {
+  const parts = ['Sales rose in', 'Virginia.']
+  const calls = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async (current, previous) => {
+      calls.push({ current, previous })
+      return { claims: [], unfinished: current }
+    }
+  }, () => {})
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(5, 40)
+  await setImmediate()
+  speak(2, 7)
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.equal(calls.at(-1).current, 'Virginia.')
+  assert.match(calls.at(-1).previous, /\[missing audio\]$/u)
+})
+
 for (const ready of [true, false]) {
   test('a short burst after one second affects only a pending continuation, ready=' + ready, async t => {
     const parts = ['Attendance', 'reached ninety' + (ready ? '.' : '...'), 'in May.']

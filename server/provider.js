@@ -234,11 +234,15 @@ speech plus three new assertions. Keep a correction or qualification with its as
         .map(claim => ({ claim, start: excerptStart(complete, claim) }))
         .filter(({ start }) => start >= 0)
         .sort((a, b) => a.start - b.start)
-      const carried = ({ start, claim }) => extra > 0 && start + claim.excerpt.search(/\S/u) < held.length
-      const accepted = [
-        ...ordered.filter(carried).slice(0, extra),
-        ...ordered.filter(span => !carried(span)).slice(0, 3)
-      ].map(({ claim }) => claim)
+      // A new fact can share a quote that starts at an earlier attribution.
+      // Reserve held slots for wholly old quotes first, then for continuations.
+      const boundary = held?.length ?? 0
+      const old = ordered.filter(({ start, claim }) => start + claim.excerpt.trimEnd().length <= boundary)
+      const extended = ordered.filter(({ start, claim }) => start + claim.excerpt.search(/\S/u) < boundary
+        && start + claim.excerpt.trimEnd().length > boundary)
+      const carried = new Set([...old, ...extended].slice(0, extra))
+      const fresh = ordered.filter(span => !carried.has(span) && !old.includes(span)).slice(0, 3)
+      const accepted = ordered.filter(span => carried.has(span) || fresh.includes(span)).map(({ claim }) => claim)
       // A hesitation can be inside or outside the excerpt, even without an
       // ellipsis. A final figure after a pause is a substantive continuation.
       const hesitation = accepted.some(item => {
