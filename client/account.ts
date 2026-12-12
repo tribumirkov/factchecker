@@ -140,7 +140,7 @@ function setupHistory(getPage: (before: string | null, clear: boolean) => Promis
   const pending = new Map<number, Promise<string>>()
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue
+      if (!entry.isIntersecting || !dialog.open || !saved.contains(entry.target)) continue
       observer.unobserve(entry.target)
       entry.target.dispatchEvent(new Event('summarize'))
     }

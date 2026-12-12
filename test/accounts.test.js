@@ -157,6 +157,36 @@ async function fixture(t, provider = {}) {
   return { call, start, verify, live, store, state: () => flow.state, wait: ms => { now += ms } }
 }
 
+test('local history accepts only same-origin checks, samples the whole session and rejects replay', async t => {
+  const inputs = []
+  const server = createApp({ provider: {
+    async summarize(checks) {
+      inputs.push(checks)
+      return 'A short recap.'
+    }
+  } })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const replay = new WebSocket(origin.replace('http:', 'ws:') + '/session?mode=sample', { origin })
+  await assert.rejects(once(replay, 'open'), /403/)
+  const post = (checks, from = origin) => fetch(origin + '/history/summary', {
+    method: 'POST', headers: { origin: from, 'content-type': 'application/json' },
+    body: JSON.stringify({ checks })
+  })
+  const checks = Array.from({ length: 300 }, (_, i) => ({ ...result, excerpt: 'Claim ' + i }))
+  assert.equal((await post(checks, 'https://other.test')).status, 403)
+  assert.equal((await post([result])).status, 400)
+  assert.equal((await post([...checks, checks[0]])).status, 400)
+  assert.deepEqual(await (await post(checks)).json(), { summary: 'A short recap.' })
+  assert.equal(inputs.length, 1)
+  assert.equal(inputs[0].length, 40)
+  assert.equal(inputs[0][0].excerpt, 'Claim 0')
+  assert.equal(inputs[0].at(-1).excerpt, 'Claim 299')
+  assert.ok(inputs[0].every(check => !('sources' in check)))
+})
+
 test('summaries use owned checks, cache only the latest version and cannot restore deleted history', async t => {
   const inputs = []
   const inFlight = Promise.withResolvers()
