@@ -130,7 +130,14 @@ Final check before responding:
   observation. If these are all the speaker said, return an empty claims list. A question
   about a phenomenon followed by an opinion or a forecast never asserts that it occurs.
 Input "I heard some flowers can sometimes turn blue or pink in acidic soil..."
-Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","followUpTo":"","retry":false,"occurrence":1,"paused":true}],"unfinished":"","ready":false}`
+Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","context":[],"followUpTo":"","retry":false,"occurrence":1,"paused":true}],"unfinished":"","ready":false,"background":[]}
+
+Read through the END of current before deciding the last claim. A trailing place, condition or
+time that completes an assertion in current belongs in BOTH the verbatim excerpt and the
+standalone claim. Never leave it only in context or background. This applies even when a period
+or an ellipsis separates them and the next word is capitalized. An internal pause is over.
+Input "I heard rivers can sometimes flow backwards... Here in Canada."
+Output {"claims":[{"excerpt":"I heard rivers can sometimes flow backwards... Here in Canada.","claim":"Rivers can sometimes flow backwards in Canada.","context":[],"followUpTo":"","retry":false,"occurrence":1,"paused":false}],"unfinished":"","ready":true,"background":["Here in Canada"]}`
 
 export function endsInPause(text) {
   return /(?:\.\s*\.\s*\.|…)[\p{P}\s]*$/u.test(text)
@@ -221,21 +228,35 @@ Current "Here in Canada." must give
 {"ready":true,"unfinished":"","background":["Here in Canada"],"claims":[{"excerpt":"Here in Canada.","claim":"Lakes can sometimes turn pink in Canada.","context":[],"occurrence":1,"paused":false,"followUpTo":"2","retry":false}]}
 Without a clear referent keep it as background alone.`
 
+function sourcePhrase(text, passages) {
+  // The selector may capitalize a phrase or omit the quotes around a
+  // defined term. Always return a literal slice, preserving units and case.
+  for (const passage of passages) if (passage.includes(text)) return text
+  const plain = value => value.replace(/[“”„]/gu, '"').replace(/[‘’]/gu, "'")
+  const phrase = plain(text)
+  for (const passage of passages) {
+    const source = plain(passage)
+    for (const candidate of new Set([phrase, phrase[0].toLowerCase() + phrase.slice(1)])) {
+      const start = source.indexOf(candidate)
+      if (start >= 0) return passage.slice(start, start + candidate.length)
+      for (const [, term] of source.matchAll(/"([\p{L}\p{M} ]{1,80})"/gu)) {
+        if (!candidate.includes(term)) continue
+        const quoted = candidate.replace(term, '"' + term + '"')
+        const at = source.indexOf(quoted)
+        if (at >= 0) return passage.slice(at, at + quoted.length)
+      }
+    }
+  }
+}
+
 function exactPhrases(items, passages) {
   if (!Array.isArray(items)) return []
-  // The selector can replace typographic quotes with ASCII. Locate the
-  // matching range but take its actual characters from the transcript.
-  const plain = text => text.replace(/[“”„]/gu, '"').replace(/[‘’]/gu, "'")
   const result = new Set()
   for (const text of items) {
     if (typeof text !== 'string' || !text.trim() || text.length > 300
       || text.includes('\n') || /\[(missing audio|turns omitted)\]/u.test(text)) continue
-    for (const passage of passages) {
-      const start = plain(passage).indexOf(plain(text))
-      if (start < 0) continue
-      result.add(passage.slice(start, start + text.length))
-      break
-    }
+    const quote = sourcePhrase(text, passages)
+    if (quote) result.add(quote)
     if (result.size === 8) break
   }
   return [...result]

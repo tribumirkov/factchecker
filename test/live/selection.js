@@ -51,6 +51,18 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     }
   })
 
+  test('a place after a transcribed pause completes the same quote before a card appears', async () => {
+    const text = 'I heard lakes can sometimes look pink or red... Here in Australia.'
+    const { claims, unfinished } = await select(text)
+    assert.equal(unfinished, '')
+    assert.equal(claims.length, 1)
+    assert.equal(claims[0].followUpTo, '')
+    assert.match(claims[0].excerpt, /^I heard.*Here in Australia/)
+    for (const detail of [/lakes?/i, /sometimes|occasionally/i, /pink or red|red or pink/i, /Australia/i]) {
+      assert.match(claims[0].claim, detail)
+    }
+  })
+
   test('an unnamed source stays in the excerpt after transcription adds a period', async () => {
     const text = 'I heard some rivers can sometimes flow backwards.'
     const { claims, unfinished } = await select(text)

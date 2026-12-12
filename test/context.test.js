@@ -25,8 +25,8 @@ test('the most recent subject survives a single oversized turn', () => {
 })
 
 test('each check gets just its own verbatim context and the resolved claim', async t => {
-  const setting = '“Here” means Australia.'
-  const subject = 'We are talking about salt lakes.'
+  const setting = '“here” means Australia.'
+  const subject = 'We are talking about “salt lakes”.'
   const other = 'The museum is in Perth.'
   const previous = [setting, 'Welcome everyone.', subject, other].join('\n')
   const lake = 'I heard they can look pink here.'
@@ -35,7 +35,7 @@ test('each check gets just its own verbatim context and the resolved claim', asy
   const answer = {
     ready: true, unfinished: '', background: ['The museum', 'Imaginary museum'],
     claims: [
-      { excerpt: lake, claim: 'Salt lakes in Australia can look pink.', context: ['"Here" means Australia.', 'salt lakes', 'invented', setting, lake] },
+      { excerpt: lake, claim: 'Salt lakes in Australia can look pink.', context: ['Here means Australia.', '"salt lakes"', 'invented', setting, lake] },
       { excerpt: museum, claim: 'The museum in Perth opened in 2002.', context: [other] }
     ].map(item => ({ ...item, followUpTo: '', retry: false, paused: false, occurrence: 1 }))
   }
@@ -61,7 +61,7 @@ test('each check gets just its own verbatim context and the resolved claim', asy
     await provider.verify(claim, undefined, heardOn, { excerpt, context })
   }
   assert.deepEqual(checks, [
-    { claim: answer.claims[0].claim, heardOn, excerpt: lake, context: [setting, 'salt lakes'] },
+    { claim: answer.claims[0].claim, heardOn, excerpt: lake, context: [setting, '“salt lakes”'] },
     { claim: answer.claims[1].claim, heardOn, excerpt: museum, context: [other] }
   ])
 })
