@@ -189,6 +189,19 @@ test('only the first three spoken claims survive an oversized reversed response'
   assert.equal(result.ready, false)
 })
 
+test('a repeated phrase in an unfinished claim cannot be borrowed from an earlier question', async t => {
+  const unfinished = 'sales rose by'
+  const claims = [{ excerpt: 'sales rose', occurrence: 2, claim: 'Sales rose.' }]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: false, claims, unfinished })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select('Did you say sales rose? Yes, ' + unfinished, '')
+  assert.deepEqual(result, { ready: false, claims: [], unfinished })
+})
+
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
   const current = 'The school is open. Costs fell by'
   const complete = { excerpt: 'The school is open.', claim: 'The school is open.' }

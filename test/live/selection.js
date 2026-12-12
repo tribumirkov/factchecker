@@ -30,6 +30,16 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     assert.match(claims[0].claim, /berries/i)
   })
 
+  test('an unnamed source stays in the excerpt after transcription adds a period', async () => {
+    const text = 'I heard some rivers can sometimes flow backwards.'
+    const { claims, unfinished } = await select(text)
+    assert.equal(unfinished, '')
+    assert.equal(claims.length, 1)
+    assert.match(claims[0].excerpt, /^I heard/)
+    assert.doesNotMatch(claims[0].claim, /heard/i)
+    assert.match(claims[0].claim, /rivers?.*(can|may).*backward/i)
+  })
+
   test('a named report keeps its attribution and time', async () => {
     const report = 'I heard the weather bureau reported yesterday that hail fell in Madrid.'
     const { claims } = await select(report)

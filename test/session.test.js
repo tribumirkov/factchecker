@@ -264,6 +264,9 @@ for (const [opening, excerpts, carry] of [
   ['Imports and exports rose 5%...', ['Imports and exports rose 5%...', 'Imports and exports rose 5%...']],
   ['Paris, which is in France, grew by 3%...', ['which is in France', 'Paris, which is in France, grew by 3%']],
   ['Unemployment fell 5%...', ['employment fell 5%']],
+  ['Non-smokers lived longer...', ['smokers lived longer']],
+  ['Non‑English-speaking tourists arrived...', ['speaking tourists arrived']],
+  ['−5 was the low...', ['5 was the low']],
   ['هل رويترز أعلنت أمس عن 30 حالة؟ ورويترز أعلنت أمس عن 30 حالة، آه…',
     ['رويترز أعلنت أمس عن 30 حالة'], 'ورويترز أعلنت أمس عن 30 حالة، آه…']
 ]) {
@@ -366,6 +369,24 @@ test('a later question cannot displace an attribution with an attached conjuncti
   for (let clip = 0; clip < 3; clip++) speak(5, 7)
   await setImmediate()
   assert.deepEqual(times, [0])
+})
+
+test('a leading space between clips keeps the excerpt and dates the first spoken word', async t => {
+  const parts = ['Thank you.', 'Sales grew 10%.']
+  const excerpt = ' Sales grew 10%.'
+  const cards = []
+  const session = liveSession({
+    transcribe: async () => parts.shift(),
+    select: async () => selected(excerpt),
+    verify: async () => evidence
+  }, event => { if (event.type === 'claim') cards.push(event) })
+  t.after(() => session.close())
+  const speak = microphone(t, session)
+  speak(5, 7)
+  speak(5, 0)
+  session.stop()
+  await setImmediate()
+  assert.deepEqual(cards, [{ type: 'claim', excerpt, id: '1', atMs: 1200 }])
 })
 
 test('overlapping excerpts retain their timestamp before a separate trailing thought', async t => {

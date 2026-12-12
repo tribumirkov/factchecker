@@ -70,6 +70,15 @@ Output {"claims":[{"excerpt":"The city grew by 3%...","claim":"The city (unspeci
 Input "I heard it can sometimes..."
 Output {"claims":[],"unfinished":"I heard it can sometimes...","ready":false}`
 
+const finalCheck = `
+Final check before responding:
+- Include the speaker's introductory "I heard" in the verbatim excerpt for an unnamed source.
+  Leave it out of the research claim. This also applies when the statement ends in a period.
+- A complete observation with alternatives is ONE claim. An ellipsis after a complete observation
+  leaves unfinished empty. Only use unfinished if you can identify a missing part of the sentence.
+Input "I heard some flowers can sometimes turn blue or pink in acidic soil..."
+Output {"claims":[{"excerpt":"I heard some flowers can sometimes turn blue or pink in acidic soil...","claim":"Some flowers can sometimes turn blue or pink in acidic soil.","occurrence":1}],"unfinished":"","ready":false}`
+
 export function endsInPause(text) {
   return /(?:\.{3}|…)$/u.test(text)
 }
@@ -79,7 +88,6 @@ export function endsInPause(text) {
 export function excerptStart(text, { excerpt, occurrence, paused }) {
   if (occurrence === undefined && paused === true) return text.lastIndexOf(excerpt)
   let start = text.indexOf(excerpt)
-  if (text.indexOf(excerpt, start + 1) < 0) return start
   for (let i = 1; i < occurrence && start >= 0; i++) start = text.indexOf(excerpt, start + 1)
   return start
 }
@@ -197,7 +205,7 @@ export function openAIProvider(apiKey) {
       if (askPause) instructions += '\nOnly the last assertion can be paused. Set paused true if only punctuation or hesitation sounds like um or 嗯 follow it. Set it false for all earlier assertions.'
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
-        instructions,
+        instructions: instructions + finalCheck,
         temperature: 0,
         input: JSON.stringify({ previous, current }),
         max_output_tokens: 650,

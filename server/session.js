@@ -11,6 +11,19 @@ const maxClaims = 300
 
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
+function wordStart(segments, index) {
+  let start = segments.containing(index).index
+  // The segmenter splits compounds at dashes. Never separate a prefix like
+  // "non-" or a leading minus sign from the subject or number being qualified.
+  while (start > 0) {
+    const joiner = segments.containing(start - 1)
+    if (!/^[\p{Dash}\p{Pc}'’]+$/u.test(joiner.segment)) break
+    const before = segments.containing(joiner.index - 1)
+    start = before?.isWordLike ? before.index : joiner.index
+  }
+  return start
+}
+
 // The last assertion can include other claims with shared or nested quotes.
 function locateClaims(text, selection, atLimit) {
   const spans = selection.claims.map(claim => {
@@ -26,7 +39,7 @@ function locateClaims(text, selection, atLimit) {
       const { claim, start, end } = spans[i]
       const final = end > spans.at(-1).start
       if (end > split || (final && (claim.paused === true || /^[\p{P}\s]*$/u.test(text.slice(end))))) {
-        split = segments.containing(start)?.index ?? start
+        split = wordStart(segments, start)
       }
     }
   }
@@ -223,7 +236,8 @@ export function liveSession(provider, send, debit) {
     }
     for (const { claim, start } of spans) {
       if (capture.signal.aborted) break
-      const atMs = parts[position(start).i].atMs
+      const spoken = start + claim.excerpt.search(/\S/u)
+      const atMs = parts[position(spoken).i].atMs
       if (start >= split) unfinished.checks.push({ claim, atMs })
       else check(claim, atMs)
     }
