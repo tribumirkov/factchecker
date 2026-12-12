@@ -144,11 +144,20 @@ function selectInOrder(text, claims, held) {
     }
     return false
   }
-  // Prefer verbatim matches, then other old facts. An extended quote may
-  // also represent a new assertion sharing the original attribution.
-  const rank = span => span.end > boundary ? 2 : candidates.get(span).some(slot =>
-    slot.start === span.start && slot.end === span.end) ? 0 : 1
-  for (const span of spans.toSorted((a, b) => rank(a) - rank(b))) {
+  // Seed distinct verbatim matches before considering duplicate broad
+  // excerpts. An augmenting path can move a match but never removes it.
+  const exact = new Set()
+  for (const slot of slots) {
+    const match = spans.find(s => !exact.has(s) && s.start === slot.start && s.end === slot.end)
+    if (!match) continue
+    assigned.set(slot, match)
+    exact.add(match)
+  }
+  // Prefer old facts over extended quotes that can use a new speech slot.
+  const remaining = spans.filter(span => !exact.has(span))
+  const old = remaining.filter(span => span.end <= boundary)
+  const extended = remaining.filter(span => span.end > boundary)
+  for (const span of [...old, ...extended]) {
     if (assigned.size === slots.length) break
     assign(span, new Set())
   }

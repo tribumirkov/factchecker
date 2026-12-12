@@ -267,6 +267,30 @@ test('broad and nested held excerpts each keep a matching assertion', async t =>
   }
 })
 
+test('duplicate broad claims cannot displace an exact nested assertion', async t => {
+  const nested = 'whose capital is Rome'
+  const prefix = 'Italy, whose capital is Rome, grows olives and grapes...'
+  const outer = { start: 0, end: prefix.length }
+  const start = prefix.indexOf(nested)
+  const inner = { start, end: start + nested.length }
+  const claims = [
+    { excerpt: prefix, claim: 'Italy grows olives.' },
+    { excerpt: prefix, claim: 'Italy grows grapes.' },
+    { excerpt: nested, claim: 'Rome is the capital of Italy.' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const text = JSON.stringify({ ready: true, claims, unfinished: '' })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  for (const slots of [[outer, inner], [inner, outer]]) {
+    const held = { length: prefix.length, slots }
+    const result = await openAIProvider('test').select(prefix + ' in 2021.', '', undefined, held)
+    assert.deepEqual(result.claims, [claims[0], claims[2]])
+  }
+})
+
 test('new facts can quote a held attribution without losing a selection slot', async t => {
   const report = 'Reuters reported yesterday that sales increased...'
   const full = report + ' and profits fell.'
