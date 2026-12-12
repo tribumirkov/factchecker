@@ -154,7 +154,7 @@ test('hesitation after an ellipsis keeps the pause open only until substantive s
     assert.ok(request.text.format.schema.properties.claims.items.required.includes('paused'))
     const { current } = JSON.parse(request.input)
     const excerpt = current.endsWith('um.') ? prefix : current
-    const claims = [{ excerpt, claim: excerpt, occurrence: 1, paused: true }]
+    const claims = [{ excerpt, claim: excerpt, occurrence: 1, paused: !current.endsWith('in Berlin.') }]
     const text = JSON.stringify({ claims, ready: true, unfinished: '' })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
@@ -162,10 +162,14 @@ test('hesitation after an ellipsis keeps the pause open only until substantive s
   })
   const provider = openAIProvider('test')
   for (const atLimit of [false, true]) {
-    const paused = await provider.select(prefix + '... um.', '', undefined, { atLimit })
-    const qualified = await provider.select(prefix + '... in 2021.', '', undefined, { atLimit })
-    assert.equal(paused.ready, false)
-    assert.equal(qualified.ready, true)
+    for (const ending of ['... um.', '… uh.', '... 嗯。', '... euh.']) {
+      const paused = await provider.select(prefix + ending, '', undefined, { atLimit })
+      assert.equal(paused.ready, false)
+    }
+    for (const ending of ['... in 2021.', '... in Berlin.']) {
+      const qualified = await provider.select(prefix + ending, '', undefined, { atLimit })
+      assert.equal(qualified.ready, true)
+    }
   }
 })
 

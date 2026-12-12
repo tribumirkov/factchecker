@@ -204,7 +204,13 @@ export function openAIProvider(apiKey) {
       const askPause = atLimit || (!trailingPause && ellipsis.test(current))
       const schema = askPause ? pauseSchema : claimsSchema
       let instructions = trailingPause ? selector + pauseGuidance : selector
-      if (askPause) instructions += '\nOnly the last assertion can be paused. Set paused true if only punctuation or hesitation sounds like um or 嗯 follow it. Set it false for all earlier assertions. A pause followed by hesitation such as "... um." still sets ready false. Ignore pauses followed by substantive speech.'
+      if (askPause) instructions += `
+Only the last assertion can be paused. Set paused false for earlier assertions.
+If there is an ellipsis, classify what follows the last ellipsis in current, even if the excerpt
+includes those words. Set paused true only if the assertion leads into that pause and just
+punctuation or hesitation follows ("... um." or "… 嗯。"). In that case set ready false.
+Set paused false if substantive speech resumes ("... in 2021." or "... in Berlin.").
+Without an ellipsis, set paused true if only hesitation or punctuation follows the assertion.`
       const response = await request('responses', {
         model: 'gpt-4.1-mini',
         instructions: instructions + finalCheck,
@@ -229,11 +235,10 @@ export function openAIProvider(apiKey) {
         .sort((a, b) => a.start - b.start)
         .slice(0, 3)
         .map(({ claim }) => claim)
-      const hesitation = askPause && accepted.some(item => {
-        if (!item.paused) return false
-        const words = item.excerpt.replace(/[\p{P}\s]+$/u, '')
-        return ellipsis.test(current.slice(excerptStart(complete, item) + words.length))
-      })
+      // The excerpt may include the hesitation. Classify from the pause
+      // itself. A subsequent figure or date cannot be a hesitation sound.
+      const hesitation = askPause && accepted.some(item => item.paused === true
+        && /(?:\.\s*\.\s*\.|…)[^\p{N}]*$/u.test(current.slice(excerptStart(complete, item))))
       return {
         claims: accepted,
         unfinished: unfinished.length <= 500 ? unfinished : '',
