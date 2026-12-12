@@ -72,6 +72,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: context })
   const researchBody = JSON.parse(research.body)
   assert.equal(researchBody.store, false)
+  assert.match(researchBody.instructions, /can sometimes/i)
   assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
   assert.equal(JSON.parse(researchBody.input).claim, claim)
   assert.equal(research.body.includes('Opening remarks.'), false)
@@ -82,6 +83,39 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(result.status, 'supported')
   assert.equal(result.sources[0].url, 'https://www.house.gov/the-house-explained')
   assert.equal(JSON.stringify(result).includes('synthetic-provider-credential'), false)
+})
+
+test('a trailing pause leaves the words intact and preserves an exact unfinished suffix', async t => {
+  const provider = openAIProvider('test')
+  const complete = 'I heard lakes can sometimes look pink in Australia'
+  const fact = { excerpt: complete, claim: 'Lakes can sometimes look pink in Australia.' }
+  const fragment = 'I heard it can sometimes'
+  const cases = [
+    { current: complete, ending: '...', claims: [fact], unfinished: '' },
+    { current: complete + '. ' + fragment, ending: ' …', claims: [fact], unfinished: fragment },
+    { current: fragment, ending: '...', claims: [], unfinished: fragment },
+    { current: 'Can lakes look pink?', ending: '', claims: [], unfinished: '' }
+  ]
+  const responses = cases.values()
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { current, claims, unfinished } = responses.next().value
+    const request = JSON.parse(body)
+    assert.equal(JSON.parse(request.input).current, current)
+    assert.equal(request.temperature, 0)
+    assert.match(request.instructions, /everyday and\s+scientific/i)
+    assert.match(request.instructions, /I heard/)
+    assert.doesNotMatch(request.instructions, /consequential|prefer numbers/i)
+    const text = JSON.stringify({ ready: !unfinished && claims.length > 0, claims, unfinished })
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  for (const { current, ending, claims, unfinished } of cases) {
+    const result = await provider.select(current + ending, '')
+    assert.deepEqual(result.claims, claims)
+    assert.equal(result.unfinished, unfinished ? unfinished + ending : '')
+  }
+  assert.deepEqual(await provider.select('…', ''), { ready: false, claims: [], unfinished: '' })
 })
 
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {

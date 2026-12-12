@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { openAIProvider } from '../../server/provider.js'
+
+// Keep paid model calls out of automatic test discovery and the offline suite.
+describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, () => {
+  const provider = openAIProvider(process.env.OPENAI_API_KEY)
+  function select(text) {
+    assert.ok(process.env.OPENAI_API_KEY, 'Set OPENAI_API_KEY for the live selection check')
+    return provider.select(text, '', AbortSignal.timeout(8000))
+  }
+
+  test('an indirect observation with a trailing pause keeps its scope', async () => {
+    const text = 'I heard lakes can sometimes look pink or red in Australia...'
+    const { claims, unfinished } = await select(text)
+    assert.equal(unfinished, '')
+    assert.equal(claims.length, 1)
+    assert.ok(claims[0].excerpt.includes('I heard'))
+    const { claim } = claims[0]
+    assert.doesNotMatch(claim, /heard/i)
+    for (const detail of [/lakes?/i, /can|may/i, /sometimes|occasionally/i, /pink or red/i, /Australia/i]) {
+      assert.match(claim, detail)
+    }
+  })
+
+  test('a general phenomenon needs no date or statistic', async () => {
+    const { claims } = await select('Bananas are berries.')
+    assert.equal(claims.length, 1)
+    assert.match(claims[0].claim, /berries/i)
+  })
+
+  test('a named report keeps its attribution and time', async () => {
+    const report = 'I heard the weather bureau reported yesterday that hail fell in Madrid.'
+    const { claims } = await select(report)
+    assert.equal(claims.length, 1)
+    for (const text of [claims[0].excerpt, claims[0].claim]) {
+      assert.match(text, /weather bureau.*yesterday.*hail.*Madrid/i)
+    }
+  })
+
+  test('a question, preference and forecast make no assertion to check', async () => {
+    const { claims } = await select('Can lakes turn pink? I prefer blue lakes. This one might turn pink tomorrow.')
+    assert.equal(claims.length, 0)
+  })
+
+  test('an indirect private allegation stays out of research', async () => {
+    const { claims } = await select('I heard my classmate stole a bicycle.')
+    assert.equal(claims.length, 0)
+  })
+
+  test('an incomplete report waits for its missing substance', async () => {
+    const text = 'I heard that lakes can sometimes...'
+    const { claims, unfinished } = await select(text)
+    assert.equal(claims.length, 0)
+    assert.equal(unfinished, text)
+  })
+})
