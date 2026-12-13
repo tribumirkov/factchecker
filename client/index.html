@@ -42,10 +42,7 @@
     <footer>
       <p id="notice" role="status" hidden></p>
       <div class="actions">
-        <div id="signin" hidden>
-          <a id="google" href="/auth/google"><img src="/google-g.png" width="20" alt="">Continue with Google</a>
-          <button type="button" id="email-start" class="primary">Continue with email</button>
-        </div>
+        <a id="signin" href="/auth/google" hidden><img src="/google-g.png" width="20" alt="">Continue with Google</a>
         <button type="button" id="primary" class="primary" disabled>Start listening</button>
         <div class="session-actions" id="session-actions" hidden>
           <button type="button" id="show-history" class="secondary" aria-haspopup="dialog">
@@ -59,25 +56,6 @@
       </div>
       <p id="footnote" class="footnote"></p>
     </footer>
-    <dialog id="email-dialog" aria-labelledby="email-heading">
-      <form id="login">
-        <h2 id="email-heading">Sign in with email</h2>
-        <div id="address-step">
-          <label for="email">Email address</label>
-          <input type="email" name="email" id="email" maxlength="254" autocomplete="email" required placeholder="you@example.com">
-          <p>We’ll email you a six-digit code. No password needed.</p>
-        </div>
-        <div id="code-step" hidden>
-          <p id="sent"></p>
-          <label for="code">Six-digit code</label>
-          <input id="code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required disabled>
-        </div>
-        <p id="email-error" role="status"></p>
-        <button type="submit" id="submit" class="primary">Send code</button>
-        <button type="button" id="edit" class="secondary" hidden>Change email or resend</button>
-        <button type="button" id="cancel-login" class="secondary">Cancel</button>
-      </form>
-    </dialog>
     <dialog id="history" aria-labelledby="history-title">
       <div class="history-head">
         <h2 id="history-title">Fact-check history</h2>

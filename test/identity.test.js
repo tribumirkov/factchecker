@@ -1,47 +1,36 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { ServerResponse } from 'node:http'
-import { Readable } from 'node:stream'
 import { test } from 'node:test'
-import { configuredAccounts } from '../server/accounts.js'
+import { createAccounts } from '../server/accounts.js'
 import { googleIdentity } from '../server/google.js'
-import { hash, token } from '../server/store.js'
+import { hash, openStore, token } from '../server/store.js'
 
 const origin = 'https://example.test'
 
-test('the production email adapter delivers a one-time code and sets secure browser cookies', async t => {
-  const accounts = configuredAccounts({
-    NODE_ENV: 'production', FACTCHECKER_ORIGIN: origin, FACTCHECKER_DB: ':memory:',
-    GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test', OPENAI_API_KEY: 'test',
-    RESEND_API_KEY: 'synthetic', EMAIL_FROM: 'sender@example.test'
+test('Google sign-in on HTTPS sets secure browser and session cookies', async t => {
+  const accounts = createAccounts({
+    origin, store: openStore(':memory:'),
+    google: {
+      async authorizationURL({ callback, state }) { return callback.href + '?state=' + state + '&code=test' },
+      async verify() { return { subject: 'google:synthetic' } }
+    }
   })
   t.after(() => accounts.close())
-  let mail
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://api.resend.com/emails')
-    assert.equal(options.headers.Authorization, 'Bearer synthetic')
-    mail = JSON.parse(options.body)
-    return Response.json({ id: 'test' })
-  })
-  async function submit(path, body, cookie) {
-    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
-      headers: { origin, host: 'example.test', cookie, 'content-type': 'application/json', 'x-real-ip': '127.0.0.1' },
-      method: 'POST'
-    })
+  async function visit(url, cookie) {
+    const request = { url, headers: { host: 'example.test', cookie }, method: 'GET' }
     const response = new ServerResponse(request)
-    await accounts.handle(request, response, path)
-    assert.equal(response.statusCode, 200)
+    await accounts.handle(request, response, new URL(url, origin).pathname)
+    assert.equal(response.statusCode, 303)
     const header = [response.getHeader('Set-Cookie')].flat()[0]
     assert.match(header, /^__Host-fc-.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/)
-    return header.split(';')[0]
+    return { cookie: header.split(';')[0], location: response.getHeader('location') }
   }
-  const email = 'reader@example.test'
-  const challenge = await submit('/auth/email', { email })
-  assert.equal(mail.from, 'sender@example.test')
-  assert.deepEqual(mail.to, [email])
-  const code = mail.text.match(/\b\d{6}\b/)[0]
-  const cookie = await submit('/auth/verify', { code }, challenge)
-  assert.ok(accounts.account({ headers: { cookie } }))
+  const challenge = await visit('/auth/google')
+  assert.match(challenge.cookie, /^__Host-fc-challenge=/)
+  const session = await visit(challenge.location, challenge.cookie)
+  assert.equal(session.location, '/')
+  assert.ok(accounts.account({ headers: { cookie: session.cookie } }))
 })
 
 test('Google uses discovery, PKCE, signed identity claims and a matching nonce', async t => {

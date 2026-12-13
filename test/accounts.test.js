@@ -11,7 +11,6 @@ import { frameBytes } from '../server/audio.js'
 import { createApp } from '../server/index.js'
 import { hash, listeningId, openStore, sessionSeconds } from '../server/store.js'
 
-const email = 'reader@example.test'
 const result = { status: 'supported', explanation: 'A synthetic check.', sources: [] }
 
 test('durable sessions, account isolation, pagination, expiry and erasure', t => {
@@ -23,7 +22,7 @@ test('durable sessions, account isolation, pagination, expiry and erasure', t =>
     rmSync(dir, { recursive: true, force: true })
   })
   const now = Date.now()
-  const key = store.login({ subject: 'email:' + email }, now)
+  const key = store.login({ subject: 'google:first' }, now)
   const { owner } = store.session(key, now)
   for (let i = 0; i < 27; i++) store.save(owner, now + i, 'Claim ' + i, result)
   store.save(owner, now, 'Failed', { ...result, status: 'unavailable' })
@@ -82,7 +81,7 @@ test('preserves older checks and pages by listening session in speech order', t 
   assert.equal(older.next, null)
 })
 
-test('verified Gmail and email code logins resolve to one history and Google sub remains stable', t => {
+test('verified Gmail can recover legacy history and the Google subject remains stable', t => {
   const store = openStore(':memory:')
   t.after(() => store.close())
   const owner = identity => store.session(store.login(identity, 0), 0).owner
@@ -108,8 +107,7 @@ test('site and member limits are atomic and reset at the UTC date boundary', t =
 test('production requires a secure origin, provider keys and storage', () => {
   const config = {
     NODE_ENV: 'production', FACTCHECKER_ORIGIN: 'https://example.test', FACTCHECKER_DB: ':memory:',
-    GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test', OPENAI_API_KEY: 'test',
-    RESEND_API_KEY: 'test', EMAIL_FROM: 'test@example.test'
+    GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test', OPENAI_API_KEY: 'test'
   }
   for (const setting of Object.keys(config).filter(k => k !== 'NODE_ENV')) {
     assert.throws(() => configuredAccounts({ ...config, [setting]: '' }))
@@ -120,7 +118,6 @@ test('production requires a secure origin, provider keys and storage', () => {
 
 async function fixture(t, provider = {}) {
   let now = Date.now()
-  let code
   let flow
   const store = openStore(':memory:')
   // Bind an ephemeral port first so the expected origin includes the real port.
@@ -131,10 +128,6 @@ async function fixture(t, provider = {}) {
   const origin = 'http://127.0.0.1:' + server.address().port
   Object.assign(gate, createAccounts({
     origin, store, now: () => now,
-    async sendCode(to, digits) {
-      assert.equal(to, email)
-      code = digits
-    },
     google: {
       async authorizationURL(params) {
         flow = params
@@ -156,12 +149,16 @@ async function fixture(t, provider = {}) {
       body: body && JSON.stringify(body)
     })
   }
-  const start = () => call('/auth/email', { method: 'POST', body: { email } })
-  const verify = (cookie, digits = code) => call('/auth/verify', { method: 'POST', cookie, body: { code: digits } })
+  async function signIn() {
+    const challenge = cookie(await call('/auth/google'))
+    const response = await call('/auth/google/callback?code=synthetic&state=' + flow.state, { cookie: challenge })
+    assert.equal(response.headers.get('location'), '/')
+    return cookie(response)
+  }
   function live(cookie, from = origin) {
     return new WebSocket(origin.replace('http:', 'ws:') + '/session?mode=live', { origin: from, headers: { cookie } })
   }
-  return { call, start, verify, live, store, state: () => flow.state, wait: ms => { now += ms } }
+  return { call, signIn, live, store, state: () => flow.state, wait: ms => { now += ms } }
 }
 
 test('local history accepts only same-origin checks, samples the whole session and rejects replay', async t => {
@@ -198,7 +195,7 @@ test('summaries use owned checks, cache only the latest version and cannot resto
   const inputs = []
   const inFlight = Promise.withResolvers()
   const finish = Promise.withResolvers()
-  const { call, start, verify, store } = await fixture(t, {
+  const { call, signIn, store } = await fixture(t, {
     async summarize(checks) {
       inputs.push(checks)
       if (inputs.length === 2) {
@@ -208,7 +205,7 @@ test('summaries use owned checks, cache only the latest version and cannot resto
       return 'A short recap.'
     }
   })
-  const session = cookie(await verify(cookie(await start())))
+  const session = await signIn()
   const { owner } = store.session(session.split('=')[1], Date.now())
   const now = Date.now()
   const listening = listeningId(now)
@@ -259,7 +256,7 @@ test('Stop starts one background recap from the final saved checks and shares it
   const recap = Promise.withResolvers()
   const inputs = []
   const first = Promise.withResolvers()
-  const { call, start, verify, live, store } = await fixture(t, {
+  const { call, signIn, live, store } = await fixture(t, {
     async transcribe() { return 'First. It grew. Third.' },
     async select() {
       return { unfinished: '', claims: [
@@ -278,7 +275,7 @@ test('Stop starts one background recap from the final saved checks and shares it
       return recap.promise
     }
   })
-  const session = cookie(await verify(cookie(await start())))
+  const session = await signIn()
   const { owner } = store.session(session.split('=')[1], Date.now())
   const stream = live(session)
   t.after(() => stream.terminate())
@@ -312,7 +309,7 @@ test('Stop starts one background recap from the final saved checks and shares it
 
 test('a failed background recap leaves the check available for a history retry', async t => {
   let attempts = 0
-  const { call, start, verify, live } = await fixture(t, {
+  const { call, signIn, live } = await fixture(t, {
     async transcribe() { return 'A claim.' },
     async select(text) { return { unfinished: '', claims: [{ excerpt: text, claim: text }] } },
     async verify() { return result },
@@ -321,7 +318,7 @@ test('a failed background recap leaves the check available for a history retry',
       return 'Retried recap.'
     }
   })
-  const session = cookie(await verify(cookie(await start())))
+  const session = await signIn()
   const events = await finishTalk(live(session))
   assert.equal(events.at(-1).type, 'done')
   assert.equal(attempts, 1)
@@ -337,23 +334,30 @@ test('a failed background recap leaves the check available for a history retry',
   assert.equal(attempts, 2)
 })
 
-test('codes require the requesting browser, expire, limit attempts and cannot be replayed', async t => {
-  const { call, start, wait, verify } = await fixture(t)
-  assert.equal((await call('/auth/email', { method: 'POST', body: { email }, from: 'https://example.test' })).status, 403)
-  const first = cookie(await start())
-  assert.equal((await start()).status, 429)
-  assert.equal((await verify('')).status, 410)
-  for (let i = 0; i < 5; i++) assert.equal((await verify(first, 'x')).status, i < 4 ? 400 : 410)
-  assert.equal((await verify(first)).status, 410)
-  wait(61000)
-  const expired = cookie(await start())
+test('email endpoints cannot issue challenges or sessions', async t => {
+  const { call, signIn } = await fixture(t)
+  for (const cookie of ['', await signIn()]) {
+    for (const [path, body] of [['/auth/email', { email: 'reader@example.test' }], ['/auth/verify', { code: '123456' }]]) {
+      const response = await call(path, { method: 'POST', cookie, body })
+      assert.equal(response.status, 404)
+      assert.equal(response.headers.has('set-cookie'), false)
+    }
+  }
+})
+
+test('expired and cancelled Google transactions cannot sign in', async t => {
+  const { call, state, wait } = await fixture(t)
+  const callback = async (cookie, query) => {
+    const response = await call('/auth/google/callback?state=' + state() + '&' + query, { cookie })
+    assert.equal(response.headers.get('location'), '/?signin=failed')
+    assert.equal(response.headers.has('set-cookie'), false)
+  }
+  const expired = cookie(await call('/auth/google'))
   wait(600001)
-  assert.equal((await verify(expired)).status, 410)
-  const current = cookie(await start())
-  assert.equal((await verify(current)).status, 200)
-  assert.equal((await verify(current)).status, 410)
-  assert.equal((await start()).status, 200)
-  assert.equal((await start()).status, 429)
+  await callback(expired, 'code=synthetic')
+  const cancelled = cookie(await call('/auth/google'))
+  await callback(cancelled, 'error=access_denied')
+  await callback(cancelled, 'code=synthetic')
 })
 
 test('Google callbacks are bound to a single browser, state and PKCE challenge', async t => {
@@ -370,8 +374,8 @@ test('Google callbacks are bound to a single browser, state and PKCE challenge',
 })
 
 test('logout revokes the cookie, history and open live sockets', async t => {
-  const { call, start, verify, live } = await fixture(t)
-  const session = cookie(await verify(cookie(await start())))
+  const { call, signIn, live } = await fixture(t)
+  const session = await signIn()
   assert.equal((await call('/history')).status, 401)
   assert.equal((await call('/history', { cookie: session })).status, 200)
   assert.equal((await call('/history', { cookie: session, method: 'DELETE', from: 'https://elsewhere.test' })).status, 403)

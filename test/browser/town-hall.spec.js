@@ -343,21 +343,16 @@ test('Stop before a pause releases the microphone and still checks the final spe
   await expect(page.locator('#session-status')).toHaveText('Session ended')
 })
 
-async function signIn(page, request, email) {
-  await page.getByRole('button', { name: 'Continue with email' }).click()
-  await page.getByLabel('Email address').fill(email)
-  await page.getByRole('button', { name: 'Send code' }).click()
-  await expect(page.getByLabel('Six-digit code')).toBeVisible()
-  const message = await request.get('http://127.0.0.1:4177/?to=' + encodeURIComponent(email))
-  expect(message.ok()).toBe(true)
-  await page.getByLabel('Six-digit code').fill(await message.text())
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+async function signIn(page, account) {
+  await page.getByRole('link', { name: 'Continue with Google' }).click()
+  await page.getByLabel('Test account').fill(account)
+  await page.getByRole('button', { name: 'Continue' }).click()
   await expect(page.getByRole('button', { name: 'Start listening' })).toBeEnabled()
 }
 
 for (const signedIn of [false, true]) {
   const storage = signedIn ? 'account' : 'local'
-  test('a follow-up keeps its own evidence in the feed and ' + storage + ' history', async ({ page, request }, info) => {
+  test('a follow-up keeps its own evidence in the feed and ' + storage + ' history', async ({ page }, info) => {
     let summaryRequests = 0
     page.on('request', request => {
       if (request.url().endsWith('/history/summary')) summaryRequests++
@@ -365,7 +360,7 @@ for (const signedIn of [false, true]) {
     await page.setViewportSize({ width: 360, height: 740 })
     await syntheticMic(page)
     await page.goto(signedIn ? 'http://127.0.0.1:4176/' : 'http://127.0.0.1:4175/')
-    if (signedIn) await signIn(page, request, 'follow-' + info.project.name + '@example.test')
+    if (signedIn) await signIn(page, 'follow-' + info.project.name)
     await page.getByRole('button', { name: 'Start listening' }).click()
     const cards = page.locator('#cards .card')
     await expect(cards.first()).toContainText('Supported', { timeout: 10000 })
@@ -407,15 +402,14 @@ for (const signedIn of [false, true]) {
   })
 }
 
-test('email sign-in, opt-in capture, private history, fresh home and deletion', async ({ page, request }, info) => {
-  const email = info.project.name + '@example.test'
+test('Google sign-in, opt-in capture, private history, fresh home and deletion', async ({ page }, info) => {
   const history = page.getByRole('button', { name: 'Fact-check history' })
   const logOut = page.getByRole('button', { name: 'Log out' })
   const home = page.getByRole('button', { name: 'Start listening' })
   const saved = page.getByRole('dialog').locator('.card')
   await syntheticMic(page)
   await page.goto('http://127.0.0.1:4176/')
-  await signIn(page, request, email)
+  await signIn(page, info.project.name)
   expect(await page.evaluate(() => Boolean(window.testMicTrack))).toBe(false)
   await home.click()
   await expect(page.locator('#cards')).toContainText('Checking…', { timeout: 10000 })
@@ -426,12 +420,12 @@ test('email sign-in, opt-in capture, private history, fresh home and deletion', 
   await expect(history).toBeHidden()
   await expect(page.locator('.card')).toHaveCount(0)
 
-  await page.getByRole('link', { name: 'Continue with Google' }).click()
+  await signIn(page, 'other-' + info.project.name)
   await history.click()
   await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
   await page.getByRole('button', { name: 'Back' }).click()
   await logOut.click()
-  await signIn(page, request, email)
+  await signIn(page, info.project.name)
   await expect(page.locator('#cards .card')).toHaveCount(0)
   await history.click()
   const session = page.locator('.history-session > summary')
@@ -454,12 +448,18 @@ test('email sign-in, opt-in capture, private history, fresh home and deletion', 
   await expect(page.getByText('Your completed live checks will appear here.')).toBeVisible()
 })
 
-test('sign-in controls fit tablet and desktop without horizontal scrolling', async ({ page }) => {
+test('Google is the only sign-in option, with a retry after cancellation', async ({ page }) => {
   await page.goto('http://127.0.0.1:4176/')
+  await expect(page.getByText('Continue with email')).toHaveCount(0)
+  await expect(page.locator('#email-dialog')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Continue with Google' }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.locator('#notice')).toHaveText('Google sign-in didn’t finish. Please try again.')
+  await expect(page.getByRole('button', { name: 'Start listening' })).toBeHidden()
+  await expect(page).toHaveURL('http://127.0.0.1:4176/')
   for (const [width, height] of [[320, 568], [844, 390], [820, 1180], [1440, 900]]) {
     await page.setViewportSize({ width, height })
     await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeInViewport()
-    await expect(page.getByRole('button', { name: 'Continue with email' })).toBeInViewport()
     expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true)
   }
 })

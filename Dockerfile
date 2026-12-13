@@ -7,7 +7,8 @@ RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 ARG REVISION=local
-LABEL org.opencontainers.image.source="https://github.com/tribumirkov/factchecker" \
+LABEL service="incubator-factchecker" \
+      org.opencontainers.image.source="https://github.com/tribumirkov/factchecker" \
       org.opencontainers.image.revision="${REVISION}"
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 FACTCHECKER_REVISION=${REVISION}
 WORKDIR /app

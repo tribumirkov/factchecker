@@ -52,7 +52,7 @@ for (const engine of [chromium, webkit]) {
     })
     await page.goto(origin)
     await page.getByRole('link', { name: 'Continue with Google' }).waitFor()
-    await page.getByRole('button', { name: 'Continue with email' }).waitFor()
+    assert.equal(await page.locator('#email-start, #email-dialog, input[autocomplete="one-time-code"]').count(), 0)
     await page.context().addCookies([{
       name: '__Host-fc-session', value: session, url: origin, secure: true, httpOnly: true, sameSite: 'Lax'
     }])

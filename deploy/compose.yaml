@@ -8,8 +8,6 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:?Set the OpenAI project key}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:?Set the Google client ID}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:?Set the Google client secret}"
-      RESEND_API_KEY: "${RESEND_API_KEY:?Set the email service key}"
-      EMAIL_FROM: "${EMAIL_FROM:?Set the verified sender}"
       DAILY_MINUTES: "${DAILY_MINUTES:-30}"
       DAILY_CHECKS: "${DAILY_CHECKS:-40}"
       SITE_DAILY_MINUTES: "${SITE_DAILY_MINUTES:-600}"
