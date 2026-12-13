@@ -27,16 +27,17 @@
       <span id="claim-count"></span>
     </div>
 
+    <div class="floating"><button type="button" id="latest" hidden>Jump to latest ↑</button></div>
     <main id="feed" tabindex="0" aria-label="Claim feed">
       <section class="empty" id="empty">
-        <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div id="wave" class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         <h1 id="empty-title">Live fact checks</h1>
         <p id="empty-copy">Follow the claims in a public talk and see what the sources say.</p>
+        <p id="listening-progress" hidden></p>
       </section>
       <ol id="cards"></ol>
     </main>
 
-    <div class="floating"><button type="button" id="latest" hidden>Jump to latest ↓</button></div>
 
     <footer>
       <p id="notice" role="status" hidden></p>

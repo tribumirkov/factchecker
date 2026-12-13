@@ -9,7 +9,8 @@ export function speechOrder(a: HistoryItem, b: HistoryItem) {
 }
 
 function sessionRow(listening: string, checks: HistoryItem[], observer: IntersectionObserver, summarize: Summarize) {
-  checks.sort(speechOrder)
+  // Reverse only the display. Session recaps still use the original speech order.
+  checks.sort((a, b) => speechOrder(b, a))
   const row = document.createElement('li')
   const session = document.createElement('details')
   session.className = 'history-session'

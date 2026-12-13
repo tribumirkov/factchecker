@@ -37,7 +37,7 @@ test('each check gets just its own verbatim context and the resolved claim', asy
     claims: [
       { excerpt: lake, claim: 'Salt lakes in Australia can look pink.', context: ['Here means Australia.', '"salt lakes"', 'invented', setting, lake] },
       { excerpt: museum, claim: 'The museum in Perth opened in 2002.', context: [other] }
-    ].map(item => ({ ...item, followUpTo: '', retry: false, paused: false, occurrence: 1 }))
+    ].map(item => ({ ...item, basis: 'public_record', followUpTo: '', retry: false, paused: false, occurrence: 1 }))
   }
   const checks = []
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {

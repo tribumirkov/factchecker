@@ -1,15 +1,27 @@
-import { SpeechBuffer, frameBytes, frameMs, pauseMs, quietMs } from './audio.js'
+import { SpeechBuffer, frameBytes, frameMs, normalizeWav, pauseMs, quietMs } from './audio.js'
 import { Conversation } from './context.js'
-import { claimKey, endsInPause, excerptStart } from './provider.js'
+import { claimKey, endsInPause, excerptStart, ProviderError } from './provider.js'
 
 const transcriptionTimeout = 12000
-const selectionTimeout = 8000
+const selectionTimeouts = [8000, 4000]
 const researchTimeout = 35000
 const captureLimit = 60 * 60 * 1000
 const maxTurnMs = 12000
 const maxTranscriptsWaiting = 3
 const maxResearchInFlight = 5
 const maxClaims = 300
+
+const selectionNotices = {
+  timeout: 'Finding claims took too long.',
+  temporary: 'The claim service didn’t respond.',
+  invalid: 'Couldn’t match a claim to the exact words.',
+  limited: 'The claim service reached a usage limit. Please try again later.',
+  unavailable: 'The claim service is unavailable. Please try again later.',
+  refused: 'The claim service declined to process this sentence.',
+  failed: 'Couldn’t identify claims in part of the speech.'
+}
+const retryable = new Set(['temporary', 'invalid', 'timeout'])
+const hasWords = text => typeof text === 'string' && /[\p{L}\p{N}]/u.test(text)
 
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 
@@ -46,7 +58,7 @@ function inSpeechOrder(text, claims, limit) {
   return place(claims.slice(0, limit), 0)
 }
 
-export function liveSession(provider, send, debit, connected = () => true) {
+export function liveSession(provider, send, debit, connected = () => true, onActivity = () => {}, onProgress) {
   const speech = new SpeechBuffer()
   const capture = new AbortController()
   const research = new AbortController()
@@ -66,6 +78,23 @@ export function liveSession(provider, send, debit, connected = () => true) {
   let receivedFrames = 0
   let audioStartedAt
   let started
+  let latestAudio = -1
+  let wordCount = 0
+  let passages = 0
+
+  // Only aggregate counts go to the listener. Stop sending them once a card is visible.
+  function progress() {
+    if (claimNumber || capture.signal.aborted) return
+    onProgress?.({ seconds: Math.floor(receivedFrames * frameMs / 1000), wordCount, passages })
+  }
+
+  // Only the latest clip describes what is happening at the microphone. Never
+  // send audio or unselected transcript text in these transient updates.
+  function activity(atMs, stage) {
+    if (stopped || atMs < latestAudio) return
+    latestAudio = atMs
+    onActivity(stage)
+  }
 
   const captureExpiry = setTimeout(() => {
     send({ type: 'notice', message: 'This listening session reached its time limit.' })
@@ -178,6 +207,34 @@ export function liveSession(provider, send, debit, connected = () => true) {
       })
   }
 
+  // Retry only selection, before any card or search exists. Reuse the same transcript
+  // and context. Resumed speech can cancel either attempt on a provisional turn.
+  async function selectClaims(current, signal, cards, held) {
+    const previous = conversation.before(current)
+    let failed
+    for (const timeout of selectionTimeouts) {
+      if (signal.aborted) return {}
+      if (failed && !connected()) {
+        close()
+        return {}
+      }
+      const deadline = AbortSignal.timeout(timeout)
+      try {
+        const result = await provider.select(current, previous,
+          AbortSignal.any([signal, deadline]), cards, held, failed === 'invalid')
+        return { result }
+      } catch (error) {
+        if (signal.aborted) return {}
+        if (deadline.aborted) failed = 'timeout'
+        else if (error instanceof ProviderError) failed = error.kind
+        else if (error instanceof SyntaxError) failed = 'invalid'
+        else failed = 'failed'
+        if (!retryable.has(failed)) break
+      }
+    }
+    return { failed }
+  }
+
   // A provisional selection can be superseded by more speech. Only drain commits
   // a selection to this session's transcript and starts evidence searches.
   async function selectTurn(turn, signal, draft) {
@@ -189,7 +246,10 @@ export function liveSession(provider, send, debit, connected = () => true) {
       close()
       return {}
     }
-    const parts = texts.map((text, index) => ({ text: text || '[missing audio]', atMs: turn[index].atMs }))
+    // Leave the split to drain. A provisional turn can still be cancelled by more speech.
+    const gap = texts.findIndex(text => !hasWords(text))
+    if (gap !== -1) return { gap, stage: texts[gap] === null ? 'transcriptionFailed' : 'unheard' }
+    const parts = texts.map((text, index) => ({ text, atMs: turn[index].atMs }))
     if (unfinished) parts.unshift(...unfinished.parts.map(part => ({ ...part })))
     // Each clip is punctuated in isolation. Drop a clip-final full stop at a join
     // so the selector can hear a continuation. Preserve initials like U.S. and questions.
@@ -197,10 +257,10 @@ export function liveSession(provider, send, debit, connected = () => true) {
       part.text = part.text.replace(/([\p{L}\p{N}]{2,})[.。]$/u, '$1')
     }
     const current = parts.map(part => part.text).join(' ')
-    // A missing span could change the meaning of either side of the gap.
-    if (texts.some(text => !text)) return { gap: true, current: texts.slice(texts.findLastIndex(t => !t) + 1).join(' ') }
+    const atMs = turn.at(-1).atMs
     try {
       if (draft) draft.selecting = true
+      activity(atMs, 'selecting')
       const cards = Array.from(issued, ([key, { id, claim, excerpt }]) =>
         seen.has(key) ? { id, claim } : { id, claim, excerpt, retryable: true })
       let held
@@ -209,15 +269,16 @@ export function liveSession(provider, send, debit, connected = () => true) {
         const { start, end } = unfinished.slot
         held = { length, start, end: Math.min(end, length) }
       }
-      const { claims, repeat, ready, background, unfinished: tail } = await provider.select(current, conversation.before(current),
-        AbortSignal.any([signal, AbortSignal.timeout(selectionTimeout)]), cards, held)
+      const { result, failed } = await selectClaims(current, signal, cards, held)
+      if (!result) return { current, failed, parts }
+      const { claims, repeat, ready, background, unfinished: tail } = result
       const candidates = repeat ? [...claims, repeat] : claims
       const spans = inSpeechOrder(current.slice(0, current.length - tail.length), candidates,
         3 + Number(Boolean(held)) + Number(Boolean(repeat)))
       const selection = { spans, background, unfinished: tail, ready: ready && spans.length > 0 && spans.length === candidates.length }
       return { current, parts, selection, held }
     } catch {
-      return { current, failed: true }
+      return { current, parts, failed: 'failed' }
     }
   }
 
@@ -238,21 +299,28 @@ export function liveSession(provider, send, debit, connected = () => true) {
       nextAtMs = pending[0]?.atMs ?? speech.activeSinceMs ?? (stopped ? Infinity : receivedFrames * frameMs)
     }
     if (nextAtMs - unfinished.endMs < unfinished.waitMs) return
-    const { check: { claim, atMs }, text, background } = unfinished
+    const { check: { claim, atMs }, text, background, parts } = unfinished
     unfinished = undefined
     conversation.add(text, background)
-    if (!capture.signal.aborted) check(claim, atMs)
+    if (!capture.signal.aborted) {
+      check(claim, atMs)
+      activity(parts.at(-1).atMs, 'listening')
+    }
   }
 
-  function commit({ current, parts, selection, failed, held, gap }, forcedEndMs) {
-    if (gap) breakContext()
-    if (failed) send({ type: 'notice', message: 'A speech segment could not be checked.' })
+  function commit({ current, parts, selection, failed, held }, forcedEndMs) {
+    if (failed) {
+      activity(parts.at(-1).atMs, 'listening')
+      const hint = retryable.has(failed) && !stopped ? ' Please repeat the sentence.' : ''
+      send({ type: 'notice', message: selectionNotices[failed] + hint })
+    }
     unfinished = undefined
     if (!selection) {
       conversation.add(current.trimEnd())
       return
     }
     const { spans } = selection
+    passages++
     let split = current.length - selection.unfinished.length
     const last = spans.at(-1)
     // Only the final independent assertion can be qualified by resumed
@@ -287,6 +355,7 @@ export function liveSession(provider, send, debit, connected = () => true) {
         unfinished.slot = { start: Math.max(0, held.start - split), end: held.end - split }
       }
     }
+    const before = claimNumber
     for (const { claim, start, spoken } of spans) {
       if (capture.signal.aborted) break
       const atMs = parts[position(spoken).i].atMs
@@ -298,6 +367,19 @@ export function liveSession(provider, send, debit, connected = () => true) {
         unfinished.waitMs = selection.ready !== false && !endsInPause(current) ? quietMs : pauseMs
       }
     }
+    activity(parts.at(-1).atMs, unfinished ? 'continuation' : before === claimNumber ? 'noClaim' : 'listening')
+    progress()
+  }
+
+  // Keep the original timestamps and transcript promises. A gap ends any pending
+  // qualification, and speech after it must start with a clean context.
+  function splitAtGap(turn, { gap, stage }, forcedEndMs) {
+    const before = turn.slice(0, gap)
+    const after = turn.slice(gap + 1)
+    if (after.length) turns.unshift({ turn: after, forcedEndMs })
+    turns.unshift({ gapAtMs: turn[gap].atMs, stage })
+    if (before.length) turns.unshift({ turn: before, forcedEndMs: before.at(-1).endMs })
+    waiting-- // Only the missing clip has finished. The other clips are still queued.
   }
 
   async function drain() {
@@ -305,19 +387,25 @@ export function liveSession(provider, send, debit, connected = () => true) {
     handling = true
     try {
       while (turns.length && !capture.signal.aborted) {
-        const { turn, draft, forcedEndMs, gapAtMs, short } = turns.shift()
+        const { turn, draft, forcedEndMs, gapAtMs, short, stage } = turns.shift()
         if (gapAtMs !== undefined) {
           releasePausedClaims(gapAtMs)
+          if (stage) activity(gapAtMs, stage)
           if (short && !unfinished) continue
-          if (short) send({ type: 'notice', message: 'A short speech fragment could not be transcribed.' })
+          if (short && stopped) send({ type: 'notice', message: 'A sound was too short to finish the previous statement.' })
           breakContext()
           continue
         }
         try {
           const result = await (draft ?? selectTurn(turn, capture.signal))
-          if (!capture.signal.aborted) commit(result, forcedEndMs)
+          if (capture.signal.aborted) break
+          if (result.gap !== undefined) {
+            splitAtGap(turn, result, forcedEndMs)
+            continue
+          }
+          commit(result, forcedEndMs)
         } catch {
-          if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be checked.' })
+          if (!capture.signal.aborted) send({ type: 'notice', message: selectionNotices.failed })
         }
         waiting -= turn.length
       }
@@ -346,14 +434,39 @@ export function liveSession(provider, send, debit, connected = () => true) {
     draft.result = selectTurn(pending, signal, draft).then(result => {
       if (preview === draft) {
         draft.selecting = false
-        const quiet = receivedFrames * frameMs - pending.at(-1).endMs
-        if (result.selection?.ready || quiet >= pauseMs) flush()
+        const endMs = pending.at(-1).endMs
+        const quiet = receivedFrames * frameMs - endMs
+        const selection = result.selection
+        if (result.gap === pending.length - 1 || selection?.ready || quiet >= pauseMs) flush()
+        else if (selection?.spans.length && (selection.spans.length > 1 || selection.unfinished)) {
+          // Earlier facts can go to research now. Reuse the clip-boundary logic
+          // to carry only the final claim or incomplete thought into the next turn.
+          flush(endMs)
+        }
       }
       return result
     })
   }
 
+  async function recognize(segment) {
+    const signal = AbortSignal.any([capture.signal, AbortSignal.timeout(transcriptionTimeout)])
+    try {
+      const audio = segment.soft ? normalizeWav(segment.wav, 16) : segment.wav
+      const text = await provider.transcribe(audio, signal)
+      if (hasWords(text) || !segment.canRetry || signal.aborted) return text
+      // Both attempts share the clip's deadline and queue slot. Recheck connection
+      // and provider budget before resubmitting any audio.
+      if (!hasAllowance('audio', segment.durationMs)) return ''
+      activity(segment.atMs, 'recovering')
+      return await provider.transcribe(normalizeWav(segment.wav, segment.soft ? 32 : 4), signal)
+    } catch {
+      if (stopped && !capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be transcribed.' })
+      return null
+    }
+  }
+
   function transcribe(segment) {
+    if (segment.missing) activity(segment.atMs, 'brief')
     if (segment.missing && !handling && !pending.length && !unfinished) return
     if (segment.missing || waiting >= maxTranscriptsWaiting) {
       if (!segment.missing) send({ type: 'notice', message: 'Some speech was skipped while transcription caught up.' })
@@ -366,16 +479,27 @@ export function liveSession(provider, send, debit, connected = () => true) {
     }
     if (!hasAllowance('audio', segment.durationMs)) return
 
-    const transcript = provider.transcribe(segment.wav,
-      AbortSignal.any([capture.signal, AbortSignal.timeout(transcriptionTimeout)]))
-      .catch(() => {
-        if (!capture.signal.aborted) send({ type: 'notice', message: 'A speech segment could not be transcribed.' })
-        return ''
-      })
+    activity(segment.atMs, 'transcribing')
+    const transcript = recognize(segment).then(text => {
+      if (!claimNumber && hasWords(text) && !capture.signal.aborted) {
+        for (const word of words.segment(text)) if (word.isWordLike) wordCount++
+        progress()
+      }
+      return text
+    })
     waiting++
-    pending.push({ transcript, atMs: segment.atMs, endMs: segment.endMs })
+    const part = { transcript, atMs: segment.atMs, endMs: segment.endMs, cut: segment.cut }
+    pending.push(part)
     // Bound latency for continuous speakers and let the selector carry an unfinished tail.
-    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) flush(segment.endMs)
+    if (pending.length >= maxTranscriptsWaiting || segment.endMs - pending[0].atMs >= maxTurnMs) {
+      flush(segment.endMs)
+    } else if (segment.cut) {
+      // Start on a continuous passage as soon as the transcript arrives. If the next clip
+      // has already arrived or a pause started selection, use that work instead.
+      void transcript.then(() => {
+        if (pending.at(-1) === part && !preview) flush(part.endMs)
+      })
+    }
   }
 
   function stop() {
@@ -402,11 +526,19 @@ export function liveSession(provider, send, debit, connected = () => true) {
         discard()
         return
       }
+      const active = speech.active
       const segment = speech.push(frame)
+      if (!active && speech.active) activity(speech.activeSinceMs, 'audio')
+      if (elapsed % 1000 === 0) progress()
       if (segment) transcribe(segment)
       if (speech.active && preview) {
-        preview.controller.abort()
-        preview = undefined
+        // A speaker listing facts can resume faster than selection finishes.
+        // Commit the earlier clips and keep just the last possible qualification open.
+        if (preview.selecting && (pending.length >= 2 || pending[0].cut)) flush(pending.at(-1).endMs)
+        else {
+          preview.controller.abort()
+          preview = undefined
+        }
       }
       releasePausedClaims()
       if (!pending.length || speech.active) return
