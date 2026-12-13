@@ -17,7 +17,7 @@ RUN rm -r /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY client/index.html client/style.css client/pcm.js client/google-g.png ./client/
+COPY client/index.html client/privacy.html client/terms.html client/style.css client/pcm.js client/google-g.png ./client/
 COPY server ./server
 EXPOSE 4173
 USER node

@@ -30,6 +30,13 @@ assert.equal((await request('/history')).status, 401)
 const app = await request('/')
 assert.equal(app.status, 200)
 assert.match(app.body, /Fact-check history/)
+assert.match(app.body, /Limited beta/)
+for (const [path, title] of [['/privacy', 'Privacy Policy'], ['/terms', 'Terms of Service']]) {
+  assert.ok(app.body.includes('href="' + path + '"'))
+  const page = await request(path)
+  assert.equal(page.status, 200)
+  assert.ok(page.body.includes('<h1>' + title + '</h1>'))
+}
 const config = await request('/config')
 assert.deepEqual(JSON.parse(config.body), { live: false, accounts: true, signedIn: false })
 

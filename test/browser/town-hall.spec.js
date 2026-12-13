@@ -1,5 +1,38 @@
 import { expect, test } from '@playwright/test'
 
+async function expectBeta(page) {
+  const badge = page.locator('.top').getByText('Limited beta', { exact: true })
+  await expect(badge).toBeVisible()
+  await expect(badge).toBeInViewport({ ratio: 1 })
+  expect(await page.locator('.top').evaluate(header => header.scrollWidth <= header.clientWidth)).toBe(true)
+}
+
+test('public privacy and terms links work before sign-in and keep the beta label in view', async ({ page }) => {
+  const origin = 'http://127.0.0.1:4176'
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(origin)
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible()
+  for (const [label, path, title] of [
+    ['Privacy Policy', '/privacy', 'Privacy Policy'],
+    ['Terms', '/terms', 'Terms of Service']
+  ]) {
+    const link = page.getByRole('navigation', { name: 'Legal' }).getByRole('link', { name: label })
+    await expect(link).toHaveAttribute('href', path)
+    await expect(link).toBeInViewport({ ratio: 1 })
+    const opened = page.waitForEvent('popup')
+    await link.click()
+    const policy = await opened
+    await expect(policy).toHaveURL(origin + path)
+    await expect(policy.getByRole('heading', { level: 1 })).toHaveText(title)
+    await expect(policy.getByRole('link', { name: 'Back to app' })).toHaveAttribute('href', '/')
+    await expect(policy.locator('a[href^="mailto:"]').first()).toBeVisible()
+    await policy.getByRole('main').evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expectBeta(policy)
+    expect(await policy.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true)
+    await policy.close()
+  }
+})
+
 test('history opens without live access or a microphone prompt', async ({ page }) => {
   await syntheticMic(page)
   await page.goto('/')
@@ -87,6 +120,9 @@ test('local history pages by whole sessions newest first on a small phone', asyn
   await saved.last().click()
   await expect(page.locator('#saved .card').last()).toContainText('Finding 1')
   await expect(more).toBeHidden()
+  await expectBeta(page)
+  const badge = await page.locator('.beta').boundingBox()
+  expect((await page.getByRole('dialog').boundingBox()).y).toBeGreaterThanOrEqual(badge.y + badge.height)
   expect(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 })
 
@@ -152,6 +188,7 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
   const feed = page.getByRole('main')
   expect(await feed.evaluate(element => element.scrollTop)).toBe(0)
   await feed.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expectBeta(page)
   const school = cards.filter({ hasText: '54 schools' })
   const priorTop = (await school.boundingBox()).y
   claim('4', 'This check will fail.')
@@ -168,12 +205,14 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
 
   await page.getByRole('button', { name: 'Stop listening' }).click()
   await expect(page.getByText('Finishing checks', { exact: true })).toBeVisible()
+  await expectBeta(page)
   const explanation = 'The city opened 12 parks.'
   result('1', 'contradicted', explanation, [{ title: 'Parks report', url: 'https://city.example/parks', offset: explanation.length }])
   result('4', 'unavailable', 'Could not finish.')
   const recap = page.waitForRequest('**/history/summary')
   socket.send(JSON.stringify({ type: 'done' }))
   await expect(page.getByText('Session ended', { exact: true })).toBeVisible()
+  await expectBeta(page)
   await expect(page.locator('#notice')).toBeHidden()
   expect((await recap).postDataJSON().checks[2].excerpt).toBe('The city grew faster than the county.')
   await expect(cards.locator('blockquote')).toHaveText([
@@ -410,6 +449,8 @@ test('Google sign-in, opt-in capture, private history, fresh home and deletion',
   await syntheticMic(page)
   await page.goto('http://127.0.0.1:4176/')
   await signIn(page, info.project.name)
+  await expectBeta(page)
+  await expect(page.getByRole('navigation', { name: 'Legal' }).getByRole('link')).toHaveCount(2)
   expect(await page.evaluate(() => Boolean(window.testMicTrack))).toBe(false)
   await home.click()
   await expect(page.locator('#cards')).toContainText('Checking…', { timeout: 10000 })
@@ -459,6 +500,7 @@ test('Google is the only sign-in option, with a retry after cancellation', async
   await expect(page).toHaveURL('http://127.0.0.1:4176/')
   for (const [width, height] of [[320, 568], [844, 390], [820, 1180], [1440, 900]]) {
     await page.setViewportSize({ width, height })
+    await expectBeta(page)
     await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeInViewport()
     expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true)
   }
