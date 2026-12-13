@@ -37,6 +37,8 @@ test('history opens without live access or a microphone prompt', async ({ page }
   await syntheticMic(page)
   await page.goto('/')
   await expect(page.getByRole('button', { name: 'Start listening' })).toBeDisabled()
+  await expect(page.locator('#session-status')).toBeHidden()
+  await expectBeta(page)
   await expect(page.getByText(/sample|town hall/i)).toHaveCount(0)
   await page.getByRole('button', { name: 'Fact-check history' }).click()
   await expect(page.getByRole('dialog', { name: 'Fact-check history' })).toBeVisible()
@@ -297,7 +299,8 @@ test('a stalled audio worklet releases the mic without ever showing Listening', 
   await expect.poll(() => page.evaluate(() => window.testMicTrack?.readyState)).toBe('live')
   await expect(page.locator('#session-status')).toHaveText('Starting')
   await expect(page.locator('#notice')).toContainText('No audio is reaching the app', { timeout: 9000 })
-  await expect(page.locator('#session-status')).toHaveText('Ready')
+  await expect(page.locator('#session-status')).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Start listening' })).toBeEnabled()
   expect(await page.evaluate(() => window.testMicTrack.readyState)).toBe('ended')
 })
 
