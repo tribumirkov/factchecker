@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import WebSocket from 'ws'
@@ -115,8 +116,38 @@ test('production requires a secure origin, provider keys and storage', () => {
     assert.throws(() => configuredAccounts({ ...config, [setting]: '' }))
   }
   assert.throws(() => configuredAccounts({ ...config, FACTCHECKER_ORIGIN: 'http://localhost' }))
+  assert.throws(() => configuredAccounts({ ...config, FACTCHECKER_PROXY: 'unknown' }))
+  configuredAccounts({ ...config, FACTCHECKER_PROXY: 'kamal' }).close()
   configuredAccounts(config).close()
 })
+
+for (const proxy of ['kamal', 'caddy']) {
+  test(`email sign-in limits use the client address set by ${proxy}`, async t => {
+    const origin = 'https://reader.example.test'
+    const accounts = createAccounts({ origin, proxy, store: openStore(':memory:'), sendCode: async () => {} })
+    t.after(() => accounts.close())
+    async function requestCode(i, client) {
+      const untrusted = '192.0.2.' + i
+      const request = Readable.from([Buffer.from(JSON.stringify({ email: `reader${i}@example.test` }))])
+      request.method = 'POST'
+      request.socket = { remoteAddress: '10.0.0.1' }
+      request.headers = {
+        origin, host: new URL(origin).host, 'content-type': 'application/json',
+        'x-real-ip': proxy === 'caddy' ? client : untrusted,
+        'x-forwarded-for': proxy === 'kamal' ? `${untrusted}, ${client}` : untrusted
+      }
+      const response = {
+        appendHeader() {}, end() {},
+        writeHead(status) { this.status = status; return this }
+      }
+      await accounts.handle(request, response, '/auth/email')
+      return response.status
+    }
+    for (let i = 1; i <= 30; i++) assert.equal(await requestCode(i, '2001:db8::1'), 200)
+    assert.equal(await requestCode(31, '2001:db8::1'), 429)
+    assert.equal(await requestCode(32, '198.51.100.1'), 200)
+  })
+}
 
 async function fixture(t, provider = {}) {
   let now = Date.now()

@@ -1,4 +1,5 @@
 import { randomInt, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import { googleIdentity } from './google.js'
 import { hash, openStore, sessionSeconds, token } from './store.js'
 
@@ -25,7 +26,7 @@ function redirect(response, location) {
   response.writeHead(303, { Location: location }).end()
 }
 
-export function createAccounts({ origin, store, google, sendCode, now = Date.now }) {
+export function createAccounts({ origin, store, google, sendCode, now = Date.now, proxy = 'caddy' }) {
   const secure = origin.startsWith('https://')
   const prefix = secure ? '__Host-fc-' : 'fc-'
   const callback = new URL('/auth/google/callback', origin)
@@ -113,8 +114,12 @@ export function createAccounts({ origin, store, google, sendCode, now = Date.now
       const { email } = await body(request)
       const address = typeof email === 'string' ? email.trim().toLowerCase() : ''
       if (address.length > 254 || !/^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(address)) return fail(400)
-      // Production Caddy replaces this header with the peer address.
-      const ip = secure ? request.headers['x-real-ip'] ?? request.socket.remoteAddress : request.socket.remoteAddress
+      // Only a private listener behind one trusted proxy may use these headers.
+      // Caddy replaces X-Real-IP. Kamal writes its peer last in X-Forwarded-For.
+      const peer = proxy === 'kamal'
+        ? request.headers['x-forwarded-for']?.split(',').at(-1)?.trim()
+        : request.headers['x-real-ip']
+      const ip = secure && isIP(peer ?? '') ? peer : request.socket.remoteAddress
       if (!allowEmail(address, ip)) return fail(429)
       const code = String(randomInt(1000000)).padStart(6, '0')
       await sendCode(address, code)
@@ -175,6 +180,8 @@ export function configuredAccounts(env) {
     FACTCHECKER_ORIGIN: origin, FACTCHECKER_DB: database, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
     RESEND_API_KEY, EMAIL_FROM
   } = env
+  const proxy = env.FACTCHECKER_PROXY ?? 'caddy'
+  if (!['caddy', 'kamal'].includes(proxy)) throw new Error('Unsupported Factchecker proxy')
   if (!origin || new URL(origin).origin !== origin ||
       !(origin.startsWith('https://') || (env.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) ||
       !database || !GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET || !RESEND_API_KEY || !EMAIL_FROM || !env.OPENAI_API_KEY) {
@@ -182,6 +189,7 @@ export function configuredAccounts(env) {
   }
   return createAccounts({
     origin,
+    proxy,
     store: openStore(database, {
       minutes: Number(env.DAILY_MINUTES ?? 30), checks: Number(env.DAILY_CHECKS ?? 40),
       siteMinutes: Number(env.SITE_DAILY_MINUTES ?? 600), siteChecks: Number(env.SITE_DAILY_CHECKS ?? 800)

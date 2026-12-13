@@ -4,6 +4,7 @@ set -euo pipefail
 export FACTCHECKER_IMAGE=${1:?Pass a built application image}
 export FACTCHECKER_PROXY_IMAGE=${2:?Pass a built proxy image}
 revision=${3:?Pass the revision embedded in the image}
+test "$(docker image inspect "$FACTCHECKER_IMAGE" --format '{{index .Config.Labels "service"}}')" = incubator-factchecker
 cd "$(dirname "$0")/.."
 temp=$(mktemp -d)
 project="factchecker-smoke-$$"
