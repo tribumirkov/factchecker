@@ -51,7 +51,7 @@ function render() {
   status.dataset.state = mode
   document.body.dataset.mode = mode
   status.textContent = {
-    idle: 'Ready',
+    idle: '',
     connecting: 'Starting',
     live: 'Listening',
     review: finished ? 'Session ended' : 'Finishing checks'
@@ -61,7 +61,7 @@ function render() {
   const canReview = mode === 'idle' || (mode === 'review' && finished)
   const login = signInRequired && mode === 'idle'
   byId('account').hidden = !signedIn || !canReview
-  status.hidden = !byId('account').hidden || login
+  status.hidden = mode === 'idle' || !byId('account').hidden
   byId('signin').hidden = !login
   primary.hidden = login
   primary.dataset.stop = String(active)

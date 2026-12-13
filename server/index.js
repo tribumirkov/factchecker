@@ -13,6 +13,8 @@ import { createSummaries, isLoopback } from './summary.js'
 const root = new URL('../', import.meta.url)
 const assets = new Map([
   ['/', ['client/index.html', 'text/html']],
+  ['/privacy', ['client/privacy.html', 'text/html']],
+  ['/terms', ['client/terms.html', 'text/html']],
   ['/google-g.png', ['client/google-g.png', 'image/png']],
   ['/style.css', ['client/style.css', 'text/css']],
   ['/app.js', ['dist/app.js', 'text/javascript']],
