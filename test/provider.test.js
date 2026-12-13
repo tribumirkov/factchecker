@@ -2,6 +2,40 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openAIProvider } from '../server/provider.js'
 
+test('Astra trial uses the flagship for selection, verification and recap while retaining file transcription', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    if (body instanceof FormData) {
+      assert.equal(body.get('model'), 'gpt-transcribe')
+      return Response.json({ text: 'Example.' })
+    }
+    const request = JSON.parse(body)
+    requests.push(request)
+    const text = request.text ? JSON.stringify({ claims: [], ready: false, unfinished: '', background: [] })
+      : request.tools ? 'unclear\nThere is no record.' : 'The date remains uncertain.'
+    return Response.json({ status: 'completed', output: [
+      ...(request.tools ? [{ type: 'web_search_call', status: 'completed' }] : []),
+      { type: 'message', content: [{ type: 'output_text', text }] }
+    ] })
+  })
+  const provider = openAIProvider('test', 'astra')
+  const phrase = await provider.transcribe(Buffer.from('test'))
+  await provider.select(phrase, '')
+  await provider.verify(phrase)
+  await provider.summarize([])
+  assert.equal(requests.length, 3)
+  for (const request of requests) {
+    assert.equal(request.model, 'gpt-6.3-astra')
+    assert.equal(request.store, false)
+    assert.equal(request.temperature, undefined)
+    assert.ok(request.reasoning.effort)
+  }
+  assert.equal(requests[0].text.format.strict, true)
+  assert.deepEqual(requests[1].tool_choice, { type: 'web_search' })
+  assert.equal(requests[2].tools, undefined)
+  assert.throws(() => openAIProvider('test', 'unknown'), /model profile/i)
+})
+
 test('session recaps use a single text request without search and reject copied explanations', async t => {
   const checks = [{ status: 'unclear', excerpt: 'The city grew faster.', explanation: 'No comparison year was given.' }]
   const answers = [checks[0].explanation, 'City growth remains uncertain without a baseline.']
@@ -49,7 +83,7 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
       output: [{ type: 'message', content: [{
         type: 'output_text',
         text: JSON.stringify({ ready: true, unfinished: '', claims: [
-          { excerpt, claim, followUpTo: '', retry: false }, { excerpt: 'Invented excerpt', claim, followUpTo: '', retry: false }
+          { excerpt, claim, followUpTo: '', basis: 'public_record', retry: false }, { excerpt: 'Invented excerpt', claim, followUpTo: '', basis: 'public_record', retry: false }
         ] })
       }] }]
     })
@@ -70,9 +104,12 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(transcription.body.get('model'), 'gpt-transcribe')
   assert.equal(selection.url, 'https://api.openai.com/v1/responses')
   const selectionBody = JSON.parse(selection.body)
+  assert.equal(selectionBody.model, 'gpt-4.1-mini')
+  assert.equal(selectionBody.temperature, 0)
   assert.equal(selectionBody.store, false)
   assert.deepEqual(JSON.parse(selectionBody.input), { current: excerpt, previous: context, issued: [] })
   const researchBody = JSON.parse(research.body)
+  assert.equal(researchBody.model, 'gpt-5.4-mini')
   assert.equal(researchBody.store, false)
   assert.match(researchBody.instructions, /can sometimes/i)
   assert.equal(JSON.parse(researchBody.input).heardOn, '2026-03-01')
@@ -100,7 +137,7 @@ test('the model can hold only an exact unfinished suffix and cannot research par
   ]
   t.mock.method(globalThis, 'fetch', async () => {
     const answer = answers.shift()
-    answer.claims = answer.claims.map(item => ({ ...item, retry: false }))
+    answer.claims = answer.claims.map(item => ({ ...item, basis: 'public_record', retry: false }))
     return Response.json({
       status: 'completed',
       output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answer) }] }]
@@ -128,7 +165,7 @@ test('a follow-up needs a real earlier card and an exact new excerpt', async t =
     assert.deepEqual(JSON.parse(request.input), { current, previous, issued })
     assert.deepEqual(request.text.format.schema.properties.claims.items.properties.retry.enum, [false])
     assert.equal(request.store, false)
-    const text = JSON.stringify({ ready: true, unfinished: '', claims: answers.shift().map(item => ({ retry: false, ...item })) })
+    const text = JSON.stringify({ ready: true, unfinished: '', claims: answers.shift().map(item => ({ basis: 'public_record', retry: false, ...item })) })
     return Response.json({
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
     })
@@ -143,7 +180,7 @@ test('only a failed card ID can be retried, and its original research assertion 
   const excerpt = 'By 12% in 2024.'
   const original = 'Fares rose by 12% in 2024.'
   const issued = [{ id: '1', claim: 'Fares rose.' }, { id: '2', claim: original, excerpt, retryable: true }]
-  const retry = { excerpt, claim: 'In 2024, fares rose 12%.', followUpTo: '2', retry: true }
+  const retry = { excerpt, claim: 'In 2024, fares rose 12%.', followUpTo: '2', basis: 'public_record', retry: true }
   const answers = [retry, { ...retry, followUpTo: '1' }, { ...retry, followUpTo: '9' }, { ...retry, followUpTo: '' }]
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body)
@@ -168,7 +205,71 @@ test('only a failed card ID can be retried, and its original research assertion 
 
 const independent = item => ({ followUpTo: '', ...item })
 const selectionText = result => JSON.stringify({
-  ...result, claims: result.claims.map(item => ({ retry: false, ...independent(item) }))
+  ...result, claims: result.claims.map(item => ({ basis: 'public_record', retry: false, ...independent(item) }))
+})
+
+test('a repeated scientific assertion keeps its future date through selection and research', async t => {
+  const phrase = 'The Moon will complete ten orbits tomorrow.'
+  const heardOn = '2026-12-31'
+  const dateClaim = { excerpt: phrase, claim: phrase, basis: 'general_knowledge' }
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    requests.push(request)
+    const text = request.tools ? 'unclear\nThere is no matching evidence.'
+      : selectionText({ ready: true, unfinished: '', claims: [
+        { ...dateClaim, occurrence: 1 }, { ...dateClaim, occurrence: 2 }
+      ] })
+    return Response.json({ status: 'completed', output: [
+      ...(request.tools ? [{ type: 'web_search_call', status: 'completed' }] : []),
+      { type: 'message', content: [{ type: 'output_text', text }] }
+    ] })
+  })
+  const provider = openAIProvider('test')
+  const result = await provider.select(phrase + ' ' + phrase, phrase)
+  assert.equal(result.ready, true)
+  assert.equal(result.claims.length, 1)
+  const { claim, excerpt } = result.claims[0]
+  await provider.verify(claim, undefined, heardOn, { excerpt })
+  assert.match(requests[0].instructions, /future tense is allowed/i)
+  assert.doesNotMatch(requests[0].instructions, /omit predictions|exclude .*predictions of a specific/i)
+  assert.match(requests[1].instructions, /relative dates.*heardOn/i)
+  assert.deepEqual(JSON.parse(requests[1].input), { heardOn, excerpt: phrase, claim: phrase })
+})
+
+test('only independently checkable claims pass to research, in the original script', async t => {
+  const personal = 'Шта сам добио? Шал.'
+  const fact = 'Снег може бити ружичаст.'
+  const text = selectionText({ ready: true, unfinished: '', claims: [
+    { basis: 'none', excerpt: personal, claim: 'Добио сам шал.' },
+    // The model sometimes counts sentences instead of matches of this exact quote.
+    { basis: 'general_knowledge', excerpt: fact, claim: fact, occurrence: 2 }
+  ] })
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body)
+    assert.ok(request.text.format.schema.properties.claims.items.required.includes('basis'))
+    return Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+    })
+  })
+  const result = await openAIProvider('test').select(personal + ' ' + fact, '')
+  assert.deepEqual(result.claims, [independent({ excerpt: fact, claim: fact, occurrence: 1 })])
+})
+
+test('an observation followed by emphasis keeps the exact words without an invented full stop', async t => {
+  const words = 'The lake near Bergen can look green'
+  const text = selectionText({ ready: true, unfinished: '', claims: [
+    { excerpt: words + '.', claim: words + '.', occurrence: 1 }
+  ] })
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }]
+  }))
+  const provider = openAIProvider('test')
+  const result = await provider.select(words + ', that’s a fact.', '')
+  assert.deepEqual(result.claims, [independent({ excerpt: words, claim: words + '.', occurrence: 1 })])
+  for (const speech of [words + '?', words + 'ish.', words + ', or ' + words + '?', 'The lake near Oslo can look green.']) {
+    await assert.rejects(provider.select(speech, ''), /Invalid claim selection/)
+  }
 })
 
 test('a trailing pause leaves the words intact and preserves an exact unfinished suffix', async t => {

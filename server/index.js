@@ -60,7 +60,10 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
     if (path === '/config') {
       try {
         const signedIn = Boolean(accounts?.account(request))
-        json(response, 200, { live: Boolean(provider) && (!accounts || signedIn), accounts: Boolean(accounts), signedIn })
+        json(response, 200, {
+          live: Boolean(provider) && (!accounts || signedIn),
+          accounts: Boolean(accounts), signedIn, trialModel: provider?.trialModel
+        })
       } catch {
         json(response, 503, { ok: false })
       }
@@ -124,7 +127,9 @@ export function createApp({ provider, accounts, tls, revision = 'local' } = {}) 
           }
         }
       }
-      const session = liveSession(provider, send, debit, () => connection.readyState === WebSocket.OPEN)
+      const session = liveSession(provider, send, debit, () => connection.readyState === WebSocket.OPEN,
+        stage => send({ type: 'activity', stage }),
+        counts => send({ type: 'progress', ...counts }))
       const expiry = member && setTimeout(() => connection.terminate(),
         Math.min(member.expires - Date.now(), 61 * 60 * 1000))
       connection.on('error', () => connection.terminate())
@@ -166,7 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.')
   }
   const tls = TLS_CERT_FILE && { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) }
-  const provider = OPENAI_API_KEY ? openAIProvider(OPENAI_API_KEY) : undefined
+  const provider = OPENAI_API_KEY ? openAIProvider(OPENAI_API_KEY, process.env.FACTCHECKER_MODEL_PROFILE) : undefined
   const local = ['127.0.0.1', 'localhost', '::1'].includes(HOST)
   const accounts = process.env.FACTCHECKER_ORIGIN || process.env.NODE_ENV === 'production' || !local
     ? configuredAccounts(process.env) : undefined

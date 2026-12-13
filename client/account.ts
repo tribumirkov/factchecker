@@ -5,7 +5,7 @@ export function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
 
-type Config = { live: boolean; accounts: boolean; signedIn: boolean }
+type Config = { live: boolean; accounts: boolean; signedIn: boolean; trialModel?: string }
 
 async function request(path: string, method: string, body?: object) {
   return fetch(path, {

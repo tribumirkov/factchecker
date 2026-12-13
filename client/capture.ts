@@ -13,7 +13,7 @@ export async function keepScreenAwake(signal: AbortSignal) {
 export async function openMicrophone(
   signal: AbortSignal,
   sendFrame: (frame: ArrayBuffer) => void,
-  onEnded: () => void
+  onEnded: (message: string) => void
 ) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
     throw new Error('Microphone access needs a supported browser and HTTPS or localhost.')
@@ -22,7 +22,15 @@ export async function openMicrophone(
   let stream: MediaStream | undefined
   let worker: AudioWorkletNode | undefined
   let source: MediaStreamAudioSourceNode | undefined
+  let stallTimer: number | undefined
+  function watchFrames() {
+    clearTimeout(stallTimer)
+    stallTimer = window.setTimeout(() => {
+      if (!signal.aborted) onEnded('No audio is reaching the app. Check your microphone input and try again.')
+    }, 4000)
+  }
   function stop() {
+    clearTimeout(stallTimer)
     signal.removeEventListener('abort', stop)
     stream?.getTracks().forEach(track => track.stop())
     source?.disconnect()
@@ -39,16 +47,23 @@ export async function openMicrophone(
       audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true }
     })
     signal.throwIfAborted()
+    watchFrames()
     await ready
+    signal.throwIfAborted()
     await context.audioWorklet.addModule('/pcm.js')
     signal.throwIfAborted()
     worker = new AudioWorkletNode(context, 'pcm-capture')
     source = context.createMediaStreamSource(stream)
-    worker.port.onmessage = (event: MessageEvent<ArrayBuffer>) => sendFrame(event.data)
+    worker.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      if (signal.aborted) return
+      watchFrames()
+      sendFrame(event.data)
+    }
     source.connect(worker).connect(context.destination)
-    stream.getAudioTracks().forEach(track => track.addEventListener('ended', onEnded, { once: true }))
+    const interrupted = () => onEnded('Microphone access ended.')
+    stream.getAudioTracks().forEach(track => track.addEventListener('ended', interrupted, { once: true }))
     context.addEventListener('statechange', () => {
-      if (!signal.aborted && String(context.state) === 'interrupted') onEnded()
+      if (!signal.aborted && String(context.state) === 'interrupted') interrupted()
     })
   } catch (error) {
     stop()

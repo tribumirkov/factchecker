@@ -4,7 +4,7 @@ import { openAIProvider } from '../../server/provider.js'
 
 // Keep paid model calls out of automatic test discovery and the offline suite.
 describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, () => {
-  const provider = openAIProvider(process.env.OPENAI_API_KEY)
+  const provider = openAIProvider(process.env.OPENAI_API_KEY, process.env.FACTCHECKER_MODEL_PROFILE)
   function select(text, previous = '', issued = []) {
     assert.ok(process.env.OPENAI_API_KEY, 'Set OPENAI_API_KEY for the live selection check')
     return provider.select(text, previous, AbortSignal.timeout(8000), issued)
@@ -28,6 +28,50 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     const { claims } = await select('Bananas are berries.')
     assert.equal(claims.length, 1)
     assert.match(claims[0].claim, /berries/i)
+  })
+
+  test('a local possibility qualifies even when followed by emphasis', async () => {
+    const text = 'The sky over Tromsø can turn green, that is a fact.'
+    const { claims, unfinished } = await select(text)
+    assert.equal(unfinished, '')
+    assert.equal(claims.length, 1)
+    assert.ok(text.includes(claims[0].excerpt))
+    for (const detail of [/sky/i, /Tromsø/i, /can|may|possible/i, /green/i]) {
+      assert.match(claims[0].claim, detail)
+    }
+    assert.doesNotMatch(claims[0].claim, /a fact/i)
+  })
+
+  test('a private anecdote and a conversational answer give no public claim', async () => {
+    const { claims, unfinished } = await select('За рођендан. Шта је то? Шал.', 'Показујем вам шта сам добио од сестре.')
+    assert.deepEqual(claims, [])
+    assert.equal(unfinished, '')
+  })
+
+  test('a public fact survives an unrelated personal story in the original script', async () => {
+    const text = 'Добио сам свеску за рођендан. Аустрија има два милиона становника.'
+    const { claims } = await select(text)
+    assert.equal(claims.length, 1)
+    assert.match(claims[0].excerpt, /^Аустрија има два милиона становника/)
+    assert.match(claims[0].claim, /Аустрија/)
+    assert.match(claims[0].claim, /(?:два|2) милиона/)
+    assert.doesNotMatch(JSON.stringify(claims), /свеску|рођендан/)
+  })
+
+  test('a language switch keeps both public claims and the scope of a superlative', async () => {
+    const first = 'Ватикан има најмање становника од свих држава у Европи.'
+    const second = 'La torre Eiffel è alta trecento metri.'
+    const { claims } = await select(first + ' ' + second)
+    assert.equal(claims.length, 2)
+    assert.ok(first.includes(claims[0].excerpt))
+    assert.match(claims[0].claim, /најмањ.*Европ/iu)
+    assert.ok(second.includes(claims[1].excerpt))
+    assert.match(claims[1].claim, /Eiffel.*(trecento|300) metri/i)
+  })
+
+  test('private facts stay out of public research even when stated confidently', async () => {
+    const { claims } = await select('It is a fact that my sister gave me a blue scarf for my birthday.')
+    assert.deepEqual(claims, [])
   })
 
   test('a pronoun and a location come from different earlier turns', async () => {
@@ -84,7 +128,29 @@ describe('live claim selection', { skip: process.env.LIVE_SELECTION !== '1' }, (
     }
   })
 
-  test('a question, preference and forecast make no assertion to check', async () => {
+  test('a repeated future event testable by science is one ready claim with its time intact', async () => {
+    const statement = 'Our Sun will go supernova tomorrow.'
+    const { claims, ready, unfinished } = await select(statement + ' ' + statement, statement)
+    assert.equal(claims.length, 1)
+    assert.equal(ready, true)
+    assert.equal(unfinished, '')
+    assert.ok(statement.includes(claims[0].excerpt))
+    for (const field of [claims[0].excerpt, claims[0].claim]) {
+      assert.match(field, /sun/i)
+      assert.match(field, /supernova/i)
+      assert.match(field, /tomorrow/i)
+    }
+  })
+
+  test('a published schedule can be checked even when the outcome is still open', async () => {
+    const { claims } = await select('The home team will win. The league scheduled the final for next Sunday.')
+    assert.equal(claims.length, 1)
+    assert.match(claims[0].claim, /league/i)
+    assert.match(claims[0].claim, /next Sunday/i)
+    assert.doesNotMatch(claims[0].claim, /win/i)
+  })
+
+  test('a question, preference and open forecast make no assertion to check', async () => {
     const { claims } = await select('Can lakes turn pink? I prefer blue lakes. This one might turn pink tomorrow.')
     assert.equal(claims.length, 0)
   })
