@@ -63,23 +63,28 @@ const provider = {
 createApp().listen(4174, '127.0.0.1')
 createApp({ provider }).listen(4175, '127.0.0.1')
 
-// Isolated loopback test mailbox and provider. Production never loads this module.
-const mailbox = new Map()
+// Loopback-only identity provider lets each browser select a different synthetic account.
+const origin = 'http://127.0.0.1:4176'
 const accounts = createAccounts({
-  origin: 'http://127.0.0.1:4176',
-  store: openStore(':memory:'),
-  async sendCode(to, code) { mailbox.set(to, code) },
+  origin, store: openStore(':memory:'),
   google: {
-    async authorizationURL({ callback, state }) {
-      return callback.href + '?state=' + state + '&code=test'
+    async authorizationURL({ state }) {
+      return 'http://127.0.0.1:4177/?state=' + state
     },
-    async verify() { return { subject: 'google:test' } }
+    async verify(url) {
+      const code = url.searchParams.get('code')
+      if (!code) throw new Error('Cancelled')
+      return { subject: 'google:' + code }
+    }
   }
 })
 createApp({ provider, accounts }).listen(4176, '127.0.0.1')
 createServer((request, response) => {
-  const address = new URL(request.url, 'http://localhost').searchParams.get('to')
-  const code = mailbox.get(address)
-  mailbox.delete(address)
-  response.writeHead(code ? 200 : 404).end(code)
+  const state = new URL(request.url, origin).searchParams.get('state')
+  response.writeHead(200, { 'Content-Type': 'text/html' }).end(`
+    <form action="${origin}/auth/google/callback">
+      <input type="hidden" name="state" value="${encodeURIComponent(state)}">
+      <label>Test account <input name="code"></label>
+      <button>Continue</button>
+    </form>`)
 }).listen(4177, '127.0.0.1')

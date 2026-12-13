@@ -123,12 +123,14 @@ nav { display: flex; gap: clamp(8px, 3vw, 22px); }
 nav button { min-height: 44px; padding: 0 2px; color: inherit; background: transparent; border: 0; font-size: 14px; font-weight: 600; }
 nav button:focus-visible { outline-color: #deedaf; }
 #logout { color: #d7e4db; font-weight: 400; }
-#signin { display: grid; gap: 10px; }
-#google, #email-start { display: flex; justify-content: center; align-items: center; text-decoration: none; }
-#google { min-height: 48px; border: 1px solid #747775; border-radius: 11px; color: #1f1f1f; background: white; font: 500 14px/20px "Google Sans", Arial, sans-serif; gap: 12px; }
-#google:hover { background: #f2f2f2; }
+#signin {
+  display: flex; justify-content: center; align-items: center; gap: 12px; min-height: 48px;
+  border: 1px solid #747775; border-radius: 11px; color: #1f1f1f; background: white;
+  font: 500 14px/20px "Google Sans", Arial, sans-serif; text-decoration: none;
+}
+#signin:hover { background: #f2f2f2; }
 #notice { text-align: center; }
-#notice:empty, #email-error:empty, #history-message:empty { display: none; }
+#notice:empty, #history-message:empty { display: none; }
 .primary:enabled:hover { background: #163828; color: white; }
 .secondary:hover, nav button:hover { text-decoration: underline; text-underline-offset: 4px; }
 summary { cursor: pointer; list-style: none; }
@@ -145,11 +147,7 @@ dialog { background: var(--paper); color: var(--ink); width: min(94vw, 450px); m
 dialog::backdrop { background: #10251c88; }
 dialog h2 { font: 500 34px/1.1 Georgia, serif; margin: 0; letter-spacing: -.04em; }
 dialog p { color: var(--muted); line-height: 1.5; font-size: 15px; overflow-wrap: anywhere; }
-#login { display: grid; gap: 8px; }
-#login label { display: block; font-size: 14px; font-weight: 600; margin: 19px 0 7px; }
-input { font: inherit; font-size: 17px; width: 100%; padding: 15px 12px; border: 1px solid #97a693; border-radius: 10px; color: var(--ink); background: white; }
-#code { letter-spacing: .3em; font-variant-numeric: tabular-nums; }
-#email-error, #clear-history { color: #853b2c; }
+#clear-history { color: #853b2c; }
 #history { width: min(94vw, 820px); padding: 0 18px 18px; overscroll-behavior: contain; }
 .history-head { position: sticky; top: 0; z-index: 1; background: var(--paper); display: flex; justify-content: space-between; align-items: center; padding: 12px 0; }
 #history-title { font-size: clamp(24px, 7vw, 34px); }

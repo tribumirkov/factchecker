@@ -38,10 +38,9 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
 
   if (!config.signedIn) {
     if (new URLSearchParams(location.search).has('signin')) {
-      say('Google sign-in didn’t finish. Try again or use email.')
+      say('Google sign-in didn’t finish. Please try again.')
       history.replaceState(null, '', '/')
     }
-    setupEmail(changed)
     return config
   }
 
@@ -60,73 +59,6 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
     return clear ? { items: [], next: null } : response.json()
   }, latest => summarize(latest))
   return config
-}
-
-function setupEmail(changed: () => void) {
-  const dialog = byId<HTMLDialogElement>('email-dialog')
-  const form = byId<HTMLFormElement>('login')
-  const email = byId<HTMLInputElement>('email')
-  const code = byId<HTMLInputElement>('code')
-  const submit = byId<HTMLButtonElement>('submit')
-  const error = byId('email-error')
-  const hint = byId('sent')
-  const edit = byId<HTMLButtonElement>('edit')
-  let verifying = false
-
-  function step(next: boolean) {
-    verifying = next
-    email.disabled = next
-    code.disabled = !next
-    byId('address-step').hidden = next
-    byId('code-step').hidden = !next
-    edit.hidden = !next
-    error.textContent = ''
-    code.value = ''
-    hint.textContent = next ? 'We sent a code to ' + email.value + '. It expires in 10 minutes.' : ''
-    submit.textContent = next ? 'Sign in' : 'Send code'
-    if (dialog.open) (next ? code : email).focus()
-  }
-
-  step(false)
-  byId('email-start').onclick = () => {
-    dialog.showModal()
-    const input = verifying ? code : email
-    input.focus()
-  }
-  byId('cancel-login').onclick = () => dialog.close()
-  edit.onclick = () => step(false)
-  form.onsubmit = async event => {
-    event.preventDefault()
-    if (submit.disabled) return
-    submit.disabled = true
-    edit.disabled = true
-    error.textContent = ''
-    try {
-      const response = verifying
-        ? await request('/auth/verify', 'POST', { code: code.value.trim() })
-        : await request('/auth/email', 'POST', { email: email.value.trim() })
-      if (response.status === 409) return changed()
-      if (response.ok) {
-        if (verifying) return changed()
-        return step(true)
-      }
-      if (response.status === 410) {
-        step(false)
-        error.textContent = 'That code has expired. Request a new one.'
-      } else if (response.status === 429) {
-        error.textContent = 'Too many requests. Wait a minute before trying again.'
-      } else if (response.status === 400) {
-        error.textContent = verifying ? 'Check the six digits and try again.' : 'Enter a valid email address.'
-      } else {
-        error.textContent = 'Couldn’t sign in. Try again or continue with Google.'
-      }
-    } catch {
-      error.textContent = 'Check your connection and try again.'
-    } finally {
-      submit.disabled = false
-      edit.disabled = false
-    }
-  }
 }
 
 const pending = new Map<number, Promise<string>>()
