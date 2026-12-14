@@ -48,7 +48,7 @@ test('each check gets just its own verbatim context and the resolved claim', asy
     if (request.tools) {
       checks.push(input)
       output.push({ type: 'web_search_call', status: 'completed' })
-      text = 'unclear\nNo data.'
+      text = 'unclear\nNo data is available.'
     }
     output.push({ type: 'message', content: [{ type: 'output_text', text }] })
     return Response.json({ status: 'completed', output })

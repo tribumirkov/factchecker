@@ -195,6 +195,12 @@ test('a second sentence in another language triggers repair even without citatio
   assert.equal(requests.length, 2)
 })
 
+test('a short Spanish answer with an ambiguous language score needs English prose', async t => {
+  const { requests, result } = verificationReplay(t, ['No está claro.'], ['The claim remains unclear.'])
+  assert.equal((await result).explanation, 'The claim remains unclear.')
+  assert.equal(requests.length, 2)
+})
+
 for (const [failure, translation] of [
   ['non-English translation', ['No se publicó la fecha de apertura.', '']],
   ['lost citation boundary', ['The opening date is unknown.']],
