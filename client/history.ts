@@ -16,7 +16,7 @@ function setupName(row: HTMLElement, latest: HistoryItem, name: string, rename: 
   const title = row.querySelector<HTMLElement>('.session-name')!
   const edit = row.querySelector<HTMLButtonElement>('.edit-name')!
   const date = row.querySelector('time')!
-  title.textContent = name
+  title.textContent = title.title = name
   title.id = 'name-' + latest.id
   date.id = 'date-' + latest.id
   edit.setAttribute('aria-describedby', title.id + ' ' + date.id)
@@ -25,18 +25,19 @@ function setupName(row: HTMLElement, latest: HistoryItem, name: string, rename: 
   const save = form.querySelector<HTMLButtonElement>('[type=submit]')!
   const cancel = form.querySelector<HTMLButtonElement>('[type=button]')!
   const error = form.querySelector<HTMLElement>('[role=alert]')!
+  input.setAttribute('aria-describedby', date.id)
   edit.onclick = () => {
-    input.value = title.textContent
-    edit.hidden = title.hidden = true
-    error.hidden = true
+    input.value = title.textContent || date.textContent
+    edit.hidden = true
     form.hidden = false
-    input.focus()
+    input.focus({ preventScroll: true })
     input.select()
   }
   function close() {
+    error.hidden = true
     form.hidden = true
-    edit.hidden = title.hidden = false
-    edit.focus()
+    edit.hidden = false
+    edit.focus({ preventScroll: true })
   }
   cancel.onclick = close
   form.onkeydown = event => {
@@ -49,15 +50,16 @@ function setupName(row: HTMLElement, latest: HistoryItem, name: string, rename: 
     event.preventDefault()
     if (save.disabled) return
     const newName = input.value.trim()
+    if (newName === (title.textContent || date.textContent)) return close()
     error.hidden = true
     input.readOnly = save.disabled = cancel.disabled = true
     try {
       await rename(latest.listening, newName)
-      title.textContent = newName
+      title.textContent = title.title = newName
       close()
     } catch {
       error.hidden = false
-      input.focus()
+      input.focus({ preventScroll: true })
     } finally {
       input.readOnly = save.disabled = cancel.disabled = false
     }
