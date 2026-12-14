@@ -32,6 +32,7 @@ test('Astra trial uses the flagship for selection, verification and recap while 
   }
   assert.equal(requests[0].text.format.strict, true)
   assert.deepEqual(requests[1].tool_choice, { type: 'web_search' })
+  assert.match(requests[1].instructions, /in English/i)
   assert.equal(requests[2].tools, undefined)
   assert.throws(() => openAIProvider('test', 'unknown'), /model profile/i)
 })
@@ -112,6 +113,8 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(researchBody.model, 'gpt-5.4-mini')
   assert.equal(researchBody.store, false)
   assert.match(researchBody.instructions, /can sometimes/i)
+  assert.match(researchBody.instructions, /in English/i)
+  assert.doesNotMatch(researchBody.instructions, /in the excerpt's language/i)
   assert.equal(JSON.parse(researchBody.input).heardOn, '2026-03-01')
   assert.deepEqual(researchBody.tool_choice, { type: 'web_search' })
   assert.equal(JSON.parse(researchBody.input).claim, claim)
@@ -124,6 +127,85 @@ test('keeps the provider key server-side and sends exact claim excerpts through 
   assert.equal(result.sources[0].url, 'https://www.house.gov/the-house-explained')
   assert.equal(JSON.stringify(result).includes('synthetic-provider-credential'), false)
 })
+
+function verificationReplay(t, parts, translation) {
+  const requests = []
+  const signal = new AbortController().signal
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const request = JSON.parse(options.body)
+    requests.push(request)
+    assert.equal(options.signal, signal)
+    let text = 'unclear\n'
+    const annotations = []
+    if (request.tools) {
+      for (const [i, part] of parts.entries()) {
+        text += part
+        if (i === parts.length - 1) break
+        const offset = Array.from(text).length
+        annotations.push({ type: 'url_citation', start_index: offset, end_index: offset,
+          title: '市档案馆', url: 'https://city.example/' + i })
+      }
+    } else {
+      text = JSON.stringify({ parts: translation })
+    }
+    return Response.json({ status: 'completed', output: [
+      ...(request.tools ? [{ type: 'web_search_call', status: 'completed' }] : []),
+      { type: 'message', content: [{ type: 'output_text', text, annotations }] }
+    ] })
+  })
+  const excerpt = 'El puente se inauguró en 1991.'
+  const result = openAIProvider('test').verify(excerpt, signal, '2026-03-01', { excerpt })
+  return { requests, result, excerpt }
+}
+
+test('English explanations keep the original speech and citation titles without another request', async t => {
+  const text = 'The public archive does not give a date.'
+  const { requests, result, excerpt } = verificationReplay(t, [text, ''])
+  const check = await result
+  assert.equal(requests.length, 1)
+  assert.equal(JSON.parse(requests[0].input).excerpt, excerpt)
+  assert.equal(check.explanation, text)
+  assert.equal(check.sources[0].title, '市档案馆')
+})
+
+test('a foreign explanation gets one English translation with the original verdict and citation positions', async t => {
+  const parts = ['市档案馆没有说明日期。', '另一份报告只提到年份。', '']
+  const first = '📅 The archive gives no date.'
+  const second = ' Another report lists only a year.'
+  const { requests, result } = verificationReplay(t, parts, [first, second, ''])
+  const check = await result
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].tools, undefined)
+  assert.equal(requests[1].store, false)
+  assert.deepEqual(JSON.parse(requests[1].input), parts)
+  assert.deepEqual(check, {
+    status: 'unclear', explanation: first + second,
+    sources: [
+      { title: '市档案馆', url: 'https://city.example/0', offset: first.length },
+      { title: '市档案馆', url: 'https://city.example/1', offset: first.length + second.length }
+    ]
+  })
+})
+
+test('a second sentence in another language triggers repair even without citations', async t => {
+  const original = 'The public archive includes records from every year since 1980. 开幕日期不明。'
+  const english = 'The public archive includes records from every year since 1980. The opening date is unknown.'
+  const { requests, result } = verificationReplay(t, [original], [english])
+  assert.deepEqual(await result, { status: 'unclear', explanation: english, sources: [] })
+  assert.equal(requests.length, 2)
+})
+
+for (const [failure, translation] of [
+  ['non-English translation', ['No se publicó la fecha de apertura.', '']],
+  ['lost citation boundary', ['The opening date is unknown.']],
+  ['invented text after a citation', ['The opening date is unknown.', 'New evidence emerged.']]
+]) {
+  test('verification rejects ' + failure + ' without repeating research', async t => {
+    const { requests, result } = verificationReplay(t, ['Il rapporto non indica la data di apertura.', ''], translation)
+    await assert.rejects(result, /translation/i)
+    assert.equal(requests.length, 2)
+  })
+}
 
 test('the model can hold only an exact unfinished suffix and cannot research part of it early', async t => {
   const current = 'The school is open. Costs fell by'

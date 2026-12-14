@@ -450,8 +450,9 @@ function selectionReplay(t, respond) {
     verify: async claim => { checks.push(claim); return evidence }
   }, event => events.push(event))
   t.after(() => session.close())
-  microphone(t, session)(12, 25)
-  return { session, excerpt, requests, checks, events, transcriptions: () => transcriptions }
+  const speak = microphone(t, session)
+  speak(12, 25)
+  return { session, speak, excerpt, requests, checks, events, transcriptions: () => transcriptions }
 }
 
 for (const [failure, first] of [
@@ -474,16 +475,29 @@ for (const [failure, first] of [
   })
 }
 
-test('a second invalid selection prompts repetition without searching or exposing speech', async t => {
-  const replay = selectionReplay(t, () => ({ unfinished: 'Invented words' }))
+test('a second invalid selection stays silent and the next passage can still be checked', async t => {
+  const replay = selectionReplay(t, attempt => attempt <= 2 ? { unfinished: 'Invented words' } : {})
   await setImmediate()
   assert.equal(replay.requests.length, 2)
   assert.match(replay.requests[1].instructions, /exact suffix through the final punctuation/)
   assert.deepEqual(replay.checks, [])
-  assert.equal(replay.events.length, 1)
-  assert.equal(replay.events[0].type, 'notice')
-  assert.match(replay.events[0].message, /repeat/i)
-  assert.doesNotMatch(replay.events[0].message, /Bergen|Invented/)
+  assert.deepEqual(replay.events, [])
+  replay.speak(12, 25)
+  await setImmediate()
+  assert.deepEqual(replay.checks, [replay.excerpt])
+  assert.deepEqual(replay.events.map(e => e.type), ['claim', 'result'])
+})
+
+test('unmatched quotes never produce a notice or start a search, even at Stop', async t => {
+  const replay = selectionReplay(t, () => ({
+    claims: [{ excerpt: 'A different sentence.', claim: 'A different sentence.',
+      followUpTo: '', basis: 'public_record', retry: false, occurrence: 1 }]
+  }))
+  replay.session.stop()
+  await setImmediate()
+  assert.equal(replay.requests.length, 2)
+  assert.deepEqual(replay.checks, [])
+  assert.deepEqual(replay.events.map(e => e.type), ['stopped', 'done'])
 })
 
 test('a selector that changes the quote must match the transcript before a search', async t => {
