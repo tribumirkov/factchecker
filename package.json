@@ -12,6 +12,7 @@
   },
   "type": "module",
   "dependencies": {
+    "eld": "2.1.1",
     "openid-client": "6.9.1",
     "ws": "^8.23.1"
   },

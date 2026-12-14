@@ -14,7 +14,6 @@ const maxClaims = 300
 const selectionNotices = {
   timeout: 'Finding claims took too long.',
   temporary: 'The claim service didn’t respond.',
-  invalid: 'Couldn’t match a claim to the exact words.',
   limited: 'The claim service reached a usage limit. Please try again later.',
   unavailable: 'The claim service is unavailable. Please try again later.',
   refused: 'The claim service declined to process this sentence.',
@@ -311,8 +310,11 @@ export function liveSession(provider, send, debit, connected = () => true, onAct
   function commit({ current, parts, selection, failed, held }, forcedEndMs) {
     if (failed) {
       activity(parts.at(-1).atMs, 'listening')
-      const hint = retryable.has(failed) && !stopped ? ' Please repeat the sentence.' : ''
-      send({ type: 'notice', message: selectionNotices[failed] + hint })
+      // Skip an unmatched quote quietly once the selector has retried.
+      if (selectionNotices[failed]) {
+        const hint = retryable.has(failed) && !stopped ? ' Please repeat the sentence.' : ''
+        send({ type: 'notice', message: selectionNotices[failed] + hint })
+      }
     }
     unfinished = undefined
     if (!selection) {

@@ -209,7 +209,8 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
   await expect(page.getByText('Finishing checks', { exact: true })).toBeVisible()
   await expectBeta(page)
   const explanation = 'The city opened 12 parks.'
-  result('1', 'contradicted', explanation, [{ title: 'Parks report', url: 'https://city.example/parks', offset: explanation.length }])
+  const title = '市公园报告'
+  result('1', 'contradicted', explanation, [{ title, url: 'https://city.example/parks', offset: explanation.length }])
   result('4', 'unavailable', 'Could not finish.')
   const recap = page.waitForRequest('**/history/summary')
   socket.send(JSON.stringify({ type: 'done' }))
@@ -226,9 +227,9 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
   await expect(cards.nth(1)).toContainText('The city grew faster than the county.')
   await expect(cards.getByRole('link')).toHaveCount(0)
   await expect(cards.last().locator('.domains')).toContainText('city.example')
-  await expect(cards.last().locator('.brief')).toContainText('12 parks')
+  await expect(cards.last().locator('.brief')).toHaveText(explanation)
   await cards.last().locator('summary').click()
-  await expect(cards.last().getByRole('link', { name: 'Parks report' })).toHaveAttribute('href', 'https://city.example/parks')
+  await expect(cards.last().getByRole('link', { name: title })).toHaveAttribute('href', 'https://city.example/parks')
 
   const saved = page.getByRole('dialog').locator('.card')
   await history.click()
@@ -247,6 +248,7 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
   await expect(saved.locator('blockquote')).toHaveText([/grew faster/, /54 schools/, /24 parks/])
   await expect(saved.last().locator('time')).toHaveAttribute('datetime', /^\d{4}-/)
   await expect(saved.last().locator('.brief')).toBeVisible()
+  await expect(saved.last().locator('.brief')).toHaveText(explanation)
   await page.getByRole('button', { name: 'Back' }).click()
   await expect(cards).toHaveCount(4)
   await page.getByRole('button', { name: 'Clear session' }).click()
@@ -259,7 +261,7 @@ test('shows newest speech first and holds the reader’s place as checks arrive'
   await expect(saved.first()).toContainText('The city grew faster than the county.')
   await expect(saved.first().locator('blockquote')).toHaveText('“It grew faster.”')
   await saved.last().locator('summary').click()
-  await expect(saved.getByRole('link', { name: 'Parks report' })).toHaveAttribute('href', 'https://city.example/parks')
+  await expect(saved.getByRole('link', { name: title })).toHaveAttribute('href', 'https://city.example/parks')
   page.once('dialog', dialog => dialog.dismiss())
   await page.getByRole('button', { name: 'Delete history' }).click()
   await expect(saved).toHaveCount(3)
