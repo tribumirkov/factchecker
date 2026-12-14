@@ -21,6 +21,7 @@ const assets = new Map([
   ['/card.js', ['dist/card.js', 'text/javascript']],
   ['/account.js', ['dist/account.js', 'text/javascript']],
   ['/history.js', ['dist/history.js', 'text/javascript']],
+  ['/recap.js', ['dist/recap.js', 'text/javascript']],
   ['/local-history.js', ['dist/local-history.js', 'text/javascript']],
   ['/capture.js', ['dist/capture.js', 'text/javascript']],
   ['/pcm.js', ['client/pcm.js', 'text/javascript']]

@@ -34,7 +34,10 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     );`)
 
   const columns = db.prepare('PRAGMA table_info(history)').all().map(column => column.name)
-  for (const [name, type] of [['listening', 'TEXT'], ['position', 'INTEGER'], ['summary', 'TEXT'], ['followUp', 'TEXT'], ['interpretation', 'TEXT']]) {
+  for (const [name, type] of [
+    ['listening', 'TEXT'], ['position', 'INTEGER'], ['summary', 'TEXT'], ['retrySummary', 'INTEGER'],
+    ['followUp', 'TEXT'], ['interpretation', 'TEXT'], ['sessionName', 'TEXT']
+  ]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE history ADD COLUMN ${name} ${type}`)
   }
   // Rows written before session tracking (including after a rollback) have no reliable grouping.
@@ -52,7 +55,8 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     VALUES(?,?,?,?,?,?,?,?,?,?)`)
   const recent = db.prepare(`SELECT DISTINCT listening FROM history
     WHERE owner=? AND listening<? ORDER BY listening DESC LIMIT 26`)
-  const sessionChecks = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources, listening, position, summary, followUp, interpretation
+  const sessionChecks = db.prepare(`SELECT id, heard, excerpt, status, explanation, sources, listening, position,
+      summary, retrySummary, followUp, interpretation, sessionName
     FROM history WHERE owner=? AND listening=? ORDER BY heard, position`)
 
   return {
@@ -90,8 +94,15 @@ export function openStore(filename, { minutes = 30, checks = 40, siteMinutes = 6
     sessionChecks(owner, listening) {
       return sessionChecks.all(owner, listening)
     },
-    saveSummary(owner, id, summary) {
-      return db.prepare('UPDATE history SET summary=? WHERE owner=? AND id=?').run(summary, owner, id).changes === 1
+    renameSession(owner, listening, name) {
+      // The first saved row stays fixed even if more results arrive out of speech order.
+      return db.prepare(`UPDATE history SET sessionName=? WHERE id=(
+        SELECT min(id) FROM history WHERE owner=? AND listening=?
+      )`).run(name || null, owner, listening).changes === 1
+    },
+    saveSummary(owner, id, summary, retry = false) {
+      return db.prepare('UPDATE history SET summary=?, retrySummary=? WHERE owner=? AND id=?')
+        .run(summary, Number(retry), owner, id).changes === 1
     },
     clear(owner) {
       db.prepare('DELETE FROM history WHERE owner=?').run(owner)

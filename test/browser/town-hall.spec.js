@@ -88,6 +88,108 @@ test('older local checks keep their dates and evidence after the upgrade', async
   expect(summaries).toBe(2)
 })
 
+test('history shows saved findings immediately and keeps them through a failed request and reload', async ({ page }) => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  let requests = 0
+  await page.route('**/history/summary', async route => {
+    requests++
+    started.resolve()
+    await finish.promise
+    await route.abort()
+  })
+  await page.goto('/')
+  await page.evaluate(async () => {
+    const { saveLocalCheck } = await import('/local-history.js')
+    const heard = Date.UTC(2026, 2, 1)
+    const listening = new Date(heard).toISOString() + '/' + crypto.randomUUID()
+    await saveLocalCheck({
+      listening, position: 2, excerpt: 'It doubled.', heard, status: 'unclear',
+      explanation: 'Attendance figures remain uncertain.', sources: []
+    })
+    await saveLocalCheck({
+      listening, position: 1, excerpt: 'The park opened.', heard, status: 'supported',
+      explanation: 'The park opened in March.', sources: []
+    })
+  })
+  const open = page.getByRole('button', { name: 'Fact-check history' })
+  const recap = page.locator('.session-summary')
+  const expected = 'The park opened in March. Attendance figures remain uncertain.'
+  await open.click()
+  await started.promise
+  try {
+    await expect(recap).toHaveText(expected)
+  } finally {
+    finish.resolve()
+  }
+  await expect.poll(() => page.evaluate(async () => {
+    const { localHistoryPage } = await import('/local-history.js')
+    return (await localHistoryPage(null, false)).items[0].summary
+  })).toBe(expected)
+  await page.reload()
+  await open.click()
+  await expect(recap).toHaveText(expected)
+  expect(requests).toBe(1)
+})
+
+test('a session can be named while its recap is pending, then renamed or reset after reload', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  const finish = Promise.withResolvers()
+  await page.route('**/history/summary', async route => {
+    expect(route.request().postDataJSON().checks[0]).not.toHaveProperty('sessionName')
+    await finish.promise
+    await route.fulfill({ json: { summary: 'The park opened on schedule.' } })
+  })
+  await page.goto('/')
+  await page.evaluate(async () => {
+    const { saveLocalCheck } = await import('/local-history.js')
+    const heard = Date.UTC(2026, 2, 1)
+    await saveLocalCheck({
+      listening: new Date(heard).toISOString() + '/' + crypto.randomUUID(), position: 1,
+      excerpt: 'The park opened.', heard, status: 'supported', explanation: 'It opened in March.', sources: []
+    })
+  })
+  const open = page.getByRole('button', { name: 'Fact-check history' })
+  const edit = page.getByRole('button', { name: 'Edit name' })
+  const input = page.getByRole('textbox', { name: 'Session name' })
+  const title = page.locator('.session-name')
+  const name = 'Evening report · <b>Interview</b> with the city’s parks director'
+  await open.click()
+  await edit.click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute('maxlength', '120')
+  await input.fill('  ' + name + '  ')
+  await input.press('Enter')
+  await expect(title).toHaveText(name)
+  await expect(title.locator('b')).toHaveCount(0)
+  await expect(page.locator('.history-session[open]')).toHaveCount(0)
+  finish.resolve()
+  await expect(page.locator('.session-summary')).toHaveText('The park opened on schedule.')
+  await page.reload()
+  await open.click()
+  await expect(title).toHaveText(name)
+  await expect(page.locator('.history-session time')).toHaveAttribute('datetime', '2026-03-01T00:00:00.000Z')
+  expect(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await edit.click()
+  await expect(input).toHaveValue(name)
+  await input.fill('Discard this')
+  await input.press('Escape')
+  await expect(title).toHaveText(name)
+  await expect(edit).toBeFocused()
+  await edit.click()
+  await input.fill('Morning report')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(title).toHaveText('Morning report')
+  await edit.click()
+  await input.fill('')
+  await input.press('Enter')
+  await expect(edit).toBeVisible()
+  await page.reload()
+  await open.click()
+  await expect(title).toBeEmpty()
+  await expect(page.locator('.session-summary')).toHaveText('The park opened on schedule.')
+})
+
 test('local history pages by whole sessions newest first on a small phone', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   await page.goto('/')
@@ -108,7 +210,7 @@ test('local history pages by whole sessions newest first on a small phone', asyn
   await page.getByRole('button', { name: 'Fact-check history' }).click()
   const saved = page.locator('.history-session > summary')
   await expect(saved).toHaveCount(25)
-  await expect(saved.first()).toContainText('Summary unavailable')
+  await expect(saved.first().locator('.session-summary')).toHaveText('Finding 26')
   await saved.first().click()
   await expect(page.locator('#saved .card')).toContainText('Finding 26')
   await saved.first().click()
@@ -477,6 +579,20 @@ test('Google sign-in, opt-in capture, private history, fresh home and deletion',
   const session = page.locator('.history-session > summary')
   await expect(session).toContainText('The legal size of the House matches the reported seat count.')
   await expect(session).not.toContainText('Federal law sets 435 full-voting seats.')
+  const edit = page.getByRole('button', { name: 'Edit name' })
+  const name = page.getByRole('textbox', { name: 'Session name' })
+  await edit.click()
+  await name.fill('Weekend interview')
+  await page.route('**/history', route => route.fulfill({ status: 503 }), { times: 1 })
+  await name.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t save')
+  await expect(name).toHaveValue('Weekend interview')
+  await name.press('Enter')
+  await expect(session).toContainText('Weekend interview')
+  await page.reload()
+  await history.click()
+  await expect(session).toContainText('Weekend interview')
+  await expect(session).toContainText('The legal size of the House matches the reported seat count.')
   await session.click()
   await expect(saved).toHaveCount(1)
   await expect(saved).toContainText('435 seats')

@@ -1,40 +1,91 @@
 import { claimCard } from './card.js'
 import type { HistoryItem } from './local-history.js'
+import { recapFromChecks } from './recap.js'
 
 const outcomes = ['supported', 'contradicted', 'unclear'] as const
-type Summarize = (latest: HistoryItem) => Promise<string>
+export type HistoryActions = {
+  summarize: (latest: HistoryItem) => Promise<string>
+  rename: (listening: string, name: string) => Promise<void>
+}
 
 export function speechOrder(a: HistoryItem, b: HistoryItem) {
   return a.heard - b.heard || a.position - b.position
 }
 
-function sessionRow(listening: string, checks: HistoryItem[], observer: IntersectionObserver, summarize: Summarize) {
-  // Reverse only the display. Session recaps still use the original speech order.
-  checks.sort((a, b) => speechOrder(b, a))
-  const row = document.createElement('li')
-  const session = document.createElement('details')
-  session.className = 'history-session'
-  const heading = document.createElement('summary')
-  const date = document.createElement('time')
+function setupName(row: HTMLElement, latest: HistoryItem, name: string, rename: HistoryActions['rename']) {
+  const title = row.querySelector<HTMLElement>('.session-name')!
+  const edit = row.querySelector<HTMLButtonElement>('.edit-name')!
+  const date = row.querySelector('time')!
+  title.textContent = name
+  title.id = 'name-' + latest.id
+  date.id = 'date-' + latest.id
+  edit.setAttribute('aria-describedby', title.id + ' ' + date.id)
+  const form = row.querySelector('form')!
+  const input = form.querySelector('input')!
+  const save = form.querySelector<HTMLButtonElement>('[type=submit]')!
+  const cancel = form.querySelector<HTMLButtonElement>('[type=button]')!
+  const error = form.querySelector<HTMLElement>('[role=alert]')!
+  edit.onclick = () => {
+    input.value = title.textContent
+    edit.hidden = title.hidden = true
+    error.hidden = true
+    form.hidden = false
+    input.focus()
+    input.select()
+  }
+  function close() {
+    form.hidden = true
+    edit.hidden = title.hidden = false
+    edit.focus()
+  }
+  cancel.onclick = close
+  form.onkeydown = event => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault()
+      if (!save.disabled) close()
+    }
+  }
+  form.onsubmit = async event => {
+    event.preventDefault()
+    if (save.disabled) return
+    const newName = input.value.trim()
+    error.hidden = true
+    input.readOnly = save.disabled = cancel.disabled = true
+    try {
+      await rename(latest.listening, newName)
+      title.textContent = newName
+      close()
+    } catch {
+      error.hidden = false
+      input.focus()
+    } finally {
+      input.readOnly = save.disabled = cancel.disabled = false
+    }
+  }
+}
+
+function sessionRow(listening: string, checks: HistoryItem[], observer: IntersectionObserver, actions: HistoryActions) {
+  checks.sort(speechOrder)
+  const template = document.querySelector<HTMLTemplateElement>('#history-entry')!
+  const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement
+  const session = row.querySelector('details')!
+  const date = row.querySelector('time')!
   date.dateTime = listening.split('/')[0]
   date.textContent = new Date(date.dateTime).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-  const summary = document.createElement('p')
-  summary.className = 'session-summary'
-  summary.dir = 'auto'
   const latest = checks.reduce((a, b) => a.id > b.id ? a : b)
-  summary.textContent = latest.summary || 'Summarizing…'
-  if (!latest.summary) {
+  setupName(row, latest, checks.find(check => check.sessionName)?.sessionName || '', actions.rename)
+  const summary = row.querySelector('.session-summary')!
+  const cached = latest.summary?.trim()
+  summary.textContent = cached || recapFromChecks(checks)
+  if (!cached || latest.retrySummary) {
     summary.addEventListener('summarize', async () => {
       try {
-        summary.textContent = await summarize(latest)
-      } catch {
-        summary.textContent = 'Summary unavailable. Expand to read the checks.'
-      }
+        summary.textContent = await actions.summarize(latest)
+      } catch { /* Keep the findings already shown, even if the request fails. */ }
     }, { once: true })
     observer.observe(summary)
   }
-  const totals = document.createElement('span')
-  totals.className = 'session-totals'
+  const totals = row.querySelector('.session-totals')!
   totals.textContent = checks.length === 1 ? '1 check' : checks.length + ' checks'
   for (const status of outcomes) {
     const count = checks.filter(check => check.status === status).length
@@ -45,24 +96,21 @@ function sessionRow(listening: string, checks: HistoryItem[], observer: Intersec
     label.textContent = count + ' ' + status
     totals.append(label)
   }
-  heading.append(date, summary, totals)
-  session.append(heading)
   session.addEventListener('toggle', () => {
     if (!session.open || session.childElementCount > 1) return
     const list = document.createElement('ol')
-    for (const check of checks) {
+    for (const check of checks.reverse()) {
       const card = claimCard(check, check.heard, true)
       card.finish(check)
       list.append(card.item)
     }
     session.append(list)
   })
-  row.append(session)
   return row
 }
 
 export function appendSessions(
-  saved: HTMLElement, items: HistoryItem[], observer: IntersectionObserver, summarize: Summarize
+  saved: HTMLElement, items: HistoryItem[], observer: IntersectionObserver, actions: HistoryActions
 ) {
   const sessions = new Map<string, HistoryItem[]>()
   for (const item of items) {
@@ -70,5 +118,5 @@ export function appendSessions(
     if (checks) checks.push(item)
     else sessions.set(item.listening, [item])
   }
-  for (const [listening, checks] of sessions) saved.append(sessionRow(listening, checks, observer, summarize))
+  for (const [listening, checks] of sessions) saved.append(sessionRow(listening, checks, observer, actions))
 }
