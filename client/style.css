@@ -8,6 +8,8 @@
   --muted: #5b6559;
   --edge: #dedfd3;
   --green: #244a38;
+  --ring: #326a58;
+  --target: 44px;
 }
 
 * { box-sizing: border-box; }
@@ -17,7 +19,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 button { font: inherit; cursor: pointer; }
 button:disabled { cursor: default; opacity: .55; }
 button:focus-visible, a:focus-visible, main:focus-visible {
-  outline: 2px solid #326a58;
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 
@@ -208,31 +210,123 @@ dialog p { color: var(--muted); line-height: 1.5; font-size: 15px; overflow-wrap
 #saved:empty { display: none; }
 #saved .verdict { white-space: nowrap; }
 #saved .card time { text-align: right; text-wrap: balance; }
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: var(--target);
+  height: var(--target);
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  scroll-margin-top: 76px;
+}
+.icon-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon-button:focus-visible { outline-offset: -4px; }
+.icon-button:enabled:is(:hover, :focus-visible) { color: var(--green); background: #e8eee1; }
 .history-entry {
+  --title-top: calc(var(--pad) - 9px);
+  --control-inset: calc(var(--pad) - 13px);
   --pad: clamp(14px, 3vw, 22px);
+  min-width: 0;
   position: relative;
   isolation: isolate;
+  anchor-scope: --session-title;
   border: 1px solid var(--edge);
   border-radius: 16px;
   background: #fdfdf8;
 }
-.edit-name { position: absolute; z-index: 1; top: calc(var(--pad) - 11px); right: 40px; font-size: 13px; padding: 0 8px; }
-.name-editor { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: var(--pad) var(--pad) 0; }
-.name-editor label { flex: 1 1 230px; min-width: 0; color: var(--green); font-size: 13px; font-weight: 650; }
-.name-editor input { display: block; width: 100%; margin-top: 6px; padding: 0 10px; height: 44px; border-radius: 9px; border: 1px solid #879887; font-family: inherit; font-size: 16px; color: var(--ink); scroll-margin-top: 105px; }
-.name-editor input:focus { outline: 2px solid #326a58; outline-offset: 1px; }
-.name-editor button { min-height: 44px; padding-inline: 16px; font-size: 14px; }
-.name-editor p { flex-basis: 100%; color: #853b2c; margin: 0; }
+/* The editor shares the title row without nesting buttons in the disclosure. */
+.edit-name, .name-editor {
+  position: absolute;
+  z-index: 1;
+  top: var(--title-top);
+}
+.edit-name {
+  right: calc(var(--control-inset) + var(--target));
+  left: anchor(--session-title right);
+}
+.history-entry:has(.session-name:not(:empty)) .edit-name { top: max(0px, var(--pad) - 17px); }
+.name-editor {
+  left: var(--pad);
+  right: var(--control-inset);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--target) var(--target);
+  align-items: center;
+}
+.name-editor > * { grid-row: 1; }
+.name-editor button[type=button] { grid-column: 3; }
+.name-editor button[type=submit] { grid-column: 2; color: var(--green); }
+.name-editor button[type=submit] svg { width: 21px; height: 21px; stroke-width: 2.4; }
+.session-heading, .name-editor input {
+  font-family: inherit;
+  font-size: clamp(16px, 3vw, 19px);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  letter-spacing: -.025em;
+}
+.name-editor input {
+  grid-column: 1;
+  min-width: 0;
+  width: 100%;
+  height: 30px;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: inset 0 -1px var(--muted);
+}
+.name-editor input:focus { outline: 2px solid transparent; box-shadow: inset 0 -2px var(--ring); }
+.name-editor input:read-only { color: var(--muted); cursor: progress; }
+.name-editor p { grid-column: 1; align-self: end; color: #853b2c; font-size: 12px; line-height: 14px; margin: 0; }
+.name-editor:has(p:not([hidden])) input { align-self: start; }
+.name-editor:not([hidden]) ~ details > summary :is(.session-name, .session-name:empty + time),
+.name-editor:not([hidden]) ~ details > summary::after,
+.name-editor:not([hidden]):has(p:not([hidden])) ~ details > summary time { visibility: hidden; }
+.history-entry:has(.session-name:not(:empty)) input { align-self: start; height: 27px; }
 .history-session { border-radius: inherit; }
-.history-session > summary { position: relative; padding: var(--pad); border-radius: inherit; scroll-margin-top: 76px; }
+.history-session > summary { position: relative; padding: var(--title-top) var(--pad) var(--pad); border-radius: inherit; scroll-margin-top: 76px; }
 .history-session > summary:hover { background: #f2f5ea; }
-.history-session > summary::after { content: ""; position: absolute; right: 21px; top: calc(var(--pad) + 4px); width: 8px; height: 8px; border: solid var(--green); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.history-session[open] > summary::after { transform: rotate(225deg); top: calc(var(--pad) + 8px); }
-.session-name, .history-session > summary time { display: block; margin-right: 110px; font-size: clamp(16px, 3vw, 19px); font-weight: 700; line-height: 1.35; color: var(--ink); letter-spacing: -.025em; overflow-wrap: anywhere; }
+.history-session > summary::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--control-inset) + 17px);
+  top: calc(var(--title-top) + 15px);
+  width: 8px;
+  height: 8px;
+  border: solid var(--green);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.history-session[open] > summary::after { transform: rotate(225deg); top: calc(var(--title-top) + 19px); }
+.session-heading {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin-right: calc(2 * var(--target) - 13px);
+  min-height: var(--target);
+}
+.session-name:not(:empty), .session-name:empty + time {
+  anchor-name: --session-title;
+  width: fit-content;
+  max-width: 100%;
+}
 .session-name:empty { display: none; }
-.session-name:not(:empty, [hidden]) + time { margin: 4px 0 0; color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: normal; }
-.edit-name[hidden] ~ details > summary time { margin-right: 28px; }
-.session-summary { color: #465044; font-size: clamp(14px, 2.2vw, 16px); margin: 8px 0 14px; }
+.session-name:empty + time { color: inherit; font-size: inherit; }
+.session-name:not(:empty) + time { color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: normal; }
+.history-session:not([open]) .session-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-session[open] .session-name { overflow-wrap: anywhere; }
+.session-summary { color: #465044; font-size: clamp(14px, 2.2vw, 16px); margin: 2px 0 14px; }
 .session-totals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .history-session > ol { padding: 0; gap: 0; }
 .history-session .card { border: 0; border-top: 1px solid var(--edge); border-radius: 0; background: transparent; }
@@ -260,6 +354,13 @@ dialog p { color: var(--muted); line-height: 1.5; font-size: 15px; overflow-wrap
   .session-summary { min-height: 3em; }
 }
 @media (max-width: 355px) {
+  .session-name:empty + time { font-size: 14px; }
+  /* Match the 14px date while retaining a 16px input to avoid mobile focus zoom. */
+  .name-editor input {
+    width: calc(100% / .875);
+    transform: scale(.875);
+    transform-origin: left center;
+  }
   .top { padding-inline: 10px; gap: 4px; }
   #history { padding-inline: 12px; }
   #saved .card { padding-inline: 12px; }

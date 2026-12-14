@@ -132,6 +132,80 @@ test('history shows saved findings immediately and keeps them through a failed r
   expect(requests).toBe(1)
 })
 
+function historyLayout(page) {
+  return page.getByRole('dialog').evaluate(dialog => {
+    const anchors = dialog.querySelectorAll('.history-entry, .session-summary, .session-totals, #clear-history')
+    return [dialog.scrollTop, ...[dialog, ...anchors].map(element => element.getBoundingClientRect().toJSON())]
+  })
+}
+
+test('editing a title keeps history still on phones and desktop', async ({ page }) => {
+  await page.goto('/')
+  await page.evaluate(async () => {
+    const { saveLocalCheck } = await import('/local-history.js')
+    const heard = Date.UTC(2026, 11, 14, 10, 56)
+    const listening = new Date(heard).toISOString() + '/' + crypto.randomUUID()
+    for (let i = 0; i < 25; i++) {
+      await saveLocalCheck({
+        listening, position: i, heard, excerpt: 'Claim ' + i, sources: [],
+        status: i < 14 ? 'supported' : i < 18 ? 'contradicted' : 'unclear',
+        explanation: 'Finding ' + i, summary: 'The park opened in March. Pool attendance remains uncertain.'
+      })
+    }
+  })
+  await page.getByRole('button', { name: 'Fact-check history' }).click()
+  const pencil = page.getByRole('button', { name: 'Edit name' })
+  const input = page.getByRole('textbox', { name: 'Session name' })
+  const title = page.locator('.session-name')
+  await expect(pencil).toBeVisible()
+  const date = page.locator('.history-session time')
+  const defaultName = await date.textContent()
+  async function expectPencilAfter(label) {
+    const text = await label.boundingBox()
+    const button = await pencil.boundingBox()
+    expect(button.width).toBeGreaterThanOrEqual(44)
+    expect(button.height).toBeGreaterThanOrEqual(44)
+    expect(button.x).toBeCloseTo(text.x + text.width, 0)
+  }
+  for (const [width, height] of [[1470, 810], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width, height })
+    const before = await historyLayout(page)
+    await pencil.click()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue(defaultName)
+    expect(await input.evaluate(field => [field.selectionStart, field.selectionEnd])).toEqual([0, defaultName.length])
+    await input.press('Enter')
+    await expect(pencil).toBeFocused()
+    await expect(title).toBeEmpty()
+    await pencil.click()
+    await input.press('ArrowRight')
+    await input.press('A')
+    await expect(input).toHaveValue(defaultName + 'A')
+    expect(await historyLayout(page)).toEqual(before)
+    const name = 'Weekend interview ' + 'x'.repeat(102)
+    await input.fill(name)
+    expect(await historyLayout(page)).toEqual(before)
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(title).toHaveText(name)
+    await expect(pencil).toBeFocused()
+    await expectPencilAfter(title)
+    expect(await historyLayout(page)).toEqual(before)
+    await pencil.click()
+    await input.fill('Discard')
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(title).toHaveText(name)
+    expect(await historyLayout(page)).toEqual(before)
+    await pencil.click()
+    await input.fill('')
+    await expect(input).toHaveValue('')
+    await input.press('Enter')
+    await expect(title).toBeEmpty()
+    await expect(date).toBeVisible()
+    expect(await historyLayout(page)).toEqual(before)
+    await expectPencilAfter(date)
+  }
+})
+
 test('a session can be named while its recap is pending, then renamed or reset after reload', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   const finish = Promise.withResolvers()
@@ -211,6 +285,12 @@ test('local history pages by whole sessions newest first on a small phone', asyn
   const saved = page.locator('.history-session > summary')
   await expect(saved).toHaveCount(25)
   await expect(saved.first().locator('.session-summary')).toHaveText('Finding 26')
+  const midway = page.locator('.history-entry').nth(12)
+  await midway.evaluate(entry => entry.scrollIntoView({ block: 'center' }))
+  const scrolled = await historyLayout(page)
+  await midway.getByRole('button', { name: 'Edit name' }).click()
+  await midway.getByRole('textbox').press('Escape')
+  expect(await historyLayout(page)).toEqual(scrolled)
   await saved.first().click()
   await expect(page.locator('#saved .card')).toContainText('Finding 26')
   await saved.first().click()
@@ -581,12 +661,21 @@ test('Google sign-in, opt-in capture, private history, fresh home and deletion',
   await expect(session).not.toContainText('Federal law sets 435 full-voting seats.')
   const edit = page.getByRole('button', { name: 'Edit name' })
   const name = page.getByRole('textbox', { name: 'Session name' })
+  const beforeEdit = await historyLayout(page)
   await edit.click()
   await name.fill('Weekend interview')
   await page.route('**/history', route => route.fulfill({ status: 503 }), { times: 1 })
   await name.press('Enter')
   await expect(page.getByRole('alert')).toContainText('Couldn’t save')
   await expect(name).toHaveValue('Weekend interview')
+  expect(await historyLayout(page)).toEqual(beforeEdit)
+  await name.press('Escape')
+  await expect(session.locator('time')).toBeVisible()
+  await edit.click()
+  await name.fill('Weekend interview')
+  await page.route('**/history', route => route.fulfill({ status: 503 }), { times: 1 })
+  await name.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t save')
   await name.press('Enter')
   await expect(session).toContainText('Weekend interview')
   await page.reload()
