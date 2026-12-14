@@ -1,3 +1,4 @@
+import { recapFromChecks } from '../dist/recap.js'
 import { body, json } from './accounts.js'
 
 export function isLoopback(host) {
@@ -6,42 +7,51 @@ export function isLoopback(host) {
 
 export function createSummaries(provider, accounts) {
   const pending = new Map()
+  let active = 0
 
   async function saved(owner, listening, expectedId) {
     const checks = accounts.store.sessionChecks(owner, listening)
     if (!checks.length) return { status: 404 }
     const latest = checks.reduce((a, b) => a.id > b.id ? a : b)
     if (expectedId !== undefined && latest.id !== expectedId) return { status: 409 }
-    if (latest.summary) return { summary: latest.summary }
-    return generate(checks, owner, latest)
+    if (latest.summary?.trim() && !latest.retrySummary) return { summary: latest.summary }
+    if (!pending.has(latest.id)) {
+      const background = expectedId === undefined
+      const job = generate(checks, owner).then(({ summary }) => {
+        // A failed background attempt can be improved once when the row becomes visible.
+        // Saving against this version never recreates deleted checks or masks later results.
+        const text = summary || latest.summary?.trim() || recapFromChecks(checks)
+        const saved = accounts.store.saveSummary(owner, latest.id, text, background && !summary)
+        return saved ? { summary: text } : { status: 404 }
+      }).finally(() => pending.delete(latest.id))
+      pending.set(latest.id, job)
+    }
+    return pending.get(latest.id)
   }
 
-  async function generate(checks, owner, latest) {
-    if (!provider?.summarize) return { status: 503 }
+  async function generate(checks, owner) {
     if (!Array.isArray(checks) || !checks.length || checks.length > 300 ||
         checks.some(item => !['supported', 'contradicted', 'unclear'].includes(item?.status) ||
           typeof item.excerpt !== 'string' || typeof item.explanation !== 'string')) return { status: 400 }
-
-    const key = latest?.id ?? Symbol()
-    if (!pending.has(key)) {
-      if (pending.size >= 8) return { status: 429 }
-      if (latest && !accounts.store.take(owner, 'summary', 1, Date.now())) return { status: 429 }
+    if (!provider?.summarize) return { status: 503 }
+    if (active >= 8) return { status: 429 }
+    active++
+    try {
+      if (owner && !accounts.store.take(owner, 'summary', 1, Date.now())) return { status: 429 }
       // Keep input bounded and cover the whole talk, including the final checks.
       const count = Math.min(checks.length, 40)
       const findings = Array.from({ length: count }, (_, i) => {
         const check = checks[Math.round(i * (checks.length - 1) / Math.max(1, count - 1))]
-        const assertion = latest ? check.followUp ?? check.interpretation ?? check.excerpt : check.excerpt
+        const assertion = owner ? check.followUp ?? check.interpretation ?? check.excerpt : check.excerpt
         return { status: check.status, excerpt: assertion.slice(0, 700), explanation: check.explanation.slice(0, 500) }
       })
-      const job = provider.summarize(findings, AbortSignal.timeout(12000)).then(summary => {
-        // Attach to this version of the session. A later check invalidates the cache automatically.
-        if (latest && !accounts.store.saveSummary(owner, latest.id, summary)) return null
-        return summary
-      }).finally(() => pending.delete(key))
-      pending.set(key, job)
+      const summary = await provider.summarize(findings, AbortSignal.timeout(12000))
+      return typeof summary === 'string' && summary.trim() ? { summary: summary.trim() } : { status: 503 }
+    } catch {
+      return { status: 503 }
+    } finally {
+      active--
     }
-    const summary = await pending.get(key)
-    return summary ? { summary } : { status: 404 }
   }
 
   async function handle(request, response) {

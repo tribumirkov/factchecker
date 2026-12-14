@@ -2,7 +2,8 @@ import type { Check } from './card.js'
 import type { ClaimText } from './events.js'
 
 export type HistoryItem = Check & ClaimText & {
-  id: number; heard: number; listening: string; position: number; summary?: string
+  id: number; heard: number; listening: string; position: number
+  summary?: string | null; retrySummary?: boolean | number; sessionName?: string | null
 }
 export type HistoryPage = { items: HistoryItem[]; next: string | null }
 
@@ -44,7 +45,7 @@ function transaction(mode: IDBTransactionMode, run: (store: IDBObjectStore) => v
   })
 }
 
-export function saveLocalCheck(check: Omit<HistoryItem, 'id' | 'summary'>) {
+export function saveLocalCheck(check: Omit<HistoryItem, 'id' | 'summary' | 'sessionName' | 'retrySummary'>) {
   return transaction('readwrite', store => store.add(check))
 }
 
@@ -62,13 +63,25 @@ export async function localSessionChecks(listening: string) {
   return checks
 }
 
-export function saveLocalSummary(id: number, summary: string) {
+export function saveLocalSummary(id: number, summary: string, retrySummary: boolean) {
   return transaction('readwrite', store => {
     const request = store.openCursor(id)
     // A listener can delete history while generation is in progress.
     request.onsuccess = () => {
       const row = request.result
-      if (row) row.update({ ...row.value, summary })
+      if (row) row.update({ ...row.value, summary, retrySummary })
+    }
+  })
+}
+
+export function renameLocalSession(listening: string, name: string) {
+  return transaction('readwrite', store => {
+    // Anchor the name to the first saved check, as in account history.
+    const request = store.index('bySession').openCursor(listening)
+    request.onsuccess = () => {
+      const row = request.result
+      if (!row) return store.transaction.abort()
+      row.update({ ...row.value, sessionName: name || null })
     }
   })
 }

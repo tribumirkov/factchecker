@@ -3,6 +3,7 @@ import { hash, openStore, sessionSeconds, token } from './store.js'
 
 const challengeSeconds = 600
 const minute = 60000
+const listeningId = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\/[0-9a-f-]{1,36}$/
 
 export function json(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
@@ -69,10 +70,16 @@ export function createAccounts({ origin, store, google, now = Date.now }) {
       if (!session) return fail(401)
       if (path === '/history' && method === 'GET') {
         const cursor = new URL(request.url, origin).searchParams.get('before')
-        if (cursor !== null && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\/[0-9a-f-]{1,36}$/.test(cursor)) return fail(400)
+        if (cursor !== null && !listeningId.test(cursor)) return fail(400)
         return json(response, 200, store.history(session.owner, cursor ?? undefined))
       }
-      if (path === '/history' && method === 'DELETE') {
+      if (path === '/history' && method === 'PATCH') {
+        const { listening, name } = await body(request)
+        if (!account(request)) return fail(401)
+        if (typeof listening !== 'string' || !listeningId.test(listening) ||
+            typeof name !== 'string' || name.length > 120 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) return fail(400)
+        if (!store.renameSession(session.owner, listening, name.trim())) return fail(404)
+      } else if (path === '/history' && method === 'DELETE') {
         store.clear(session.owner)
       } else if (path === '/auth/logout' && method === 'POST') {
         store.revoke(session.digest)

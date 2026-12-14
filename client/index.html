@@ -70,6 +70,27 @@
       <button type="button" id="more" class="secondary" hidden>Load earlier sessions</button>
       <button type="button" id="clear-history" class="secondary" hidden>Delete history</button>
     </dialog>
+    <template id="history-entry">
+      <li class="history-entry">
+        <button type="button" class="secondary edit-name">Edit name</button>
+        <form class="name-editor" hidden>
+          <label>Session name
+            <input type="text" dir="auto" maxlength="120" autocomplete="off" placeholder="Leave blank to use the date">
+          </label>
+          <button type="submit" class="primary">Save</button>
+          <button type="button" class="secondary">Cancel</button>
+          <p role="alert" hidden>Couldn’t save the name. Try again.</p>
+        </form>
+        <details class="history-session">
+          <summary>
+            <span class="session-name" dir="auto"></span>
+            <time></time>
+            <p class="session-summary" dir="auto"></p>
+            <span class="session-totals"></span>
+          </summary>
+        </details>
+      </li>
+    </template>
   </div>
 </body>
 </html>

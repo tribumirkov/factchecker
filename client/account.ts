@@ -1,5 +1,8 @@
-import { appendSessions, speechOrder } from './history.js'
-import { localHistoryPage, localSessionChecks, saveLocalSummary, type HistoryPage, type HistoryItem } from './local-history.js'
+import { appendSessions, speechOrder, type HistoryActions } from './history.js'
+import { recapFromChecks } from './recap.js'
+import {
+  localHistoryPage, localSessionChecks, renameLocalSession, saveLocalSummary, type HistoryPage, type HistoryItem
+} from './local-history.js'
 
 export function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -21,7 +24,10 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
   if (!response.ok) throw new Error('Settings unavailable')
   const config: Config = await response.json()
   if (!config.accounts) {
-    setupHistory(localHistoryPage, latest => summarizeLocalSession(latest.listening, latest.id))
+    setupHistory(localHistoryPage, {
+      summarize: latest => summarizeLocalSession(latest.listening, latest.id),
+      rename: renameLocalSession
+    })
     return config
   }
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel('factchecker') : null
@@ -57,27 +63,44 @@ export async function setupAccount(say: (text: string) => void, reset: () => voi
     if (response.status === 401) reload()
     if (!response.ok) throw new Error('History unavailable')
     return clear ? { items: [], next: null } : response.json()
-  }, latest => summarize(latest))
+  }, {
+    summarize,
+    async rename(listening, name) {
+      const response = await request('/history', 'PATCH', { listening, name })
+      if (response.status === 401) reload()
+      if (!response.ok) throw new Error('Could not rename session')
+    }
+  })
   return config
 }
 
 const pending = new Map<number, Promise<string>>()
 
-async function generate(latest: HistoryItem, checks?: HistoryItem[]) {
+async function generate(latest: HistoryItem, checks?: HistoryItem[], background = false) {
   const input = checks ? {
     checks: checks.sort(speechOrder).map(({ excerpt, followUp, interpretation, status, explanation }) => ({
       excerpt: (followUp ?? interpretation ?? excerpt).slice(0, 700), status, explanation: explanation.slice(0, 500)
     }))
   } : { listening: latest.listening, id: latest.id }
-  const response = await request('/history/summary', 'POST', input)
-  if (!response.ok) throw new Error('Summary unavailable')
-  const { summary } = await response.json()
-  if (checks) await saveLocalSummary(latest.id, summary)
+  let summary: string
+  let retry = false
+  try {
+    const response = await request('/history/summary', 'POST', input)
+    if (!response.ok) throw new Error('Recap request failed')
+    const data = await response.json()
+    if (typeof data.summary !== 'string' || !data.summary.trim()) throw new Error('Missing recap')
+    summary = data.summary.trim()
+  } catch (error) {
+    if (!checks) throw error
+    summary = latest.summary?.trim() || recapFromChecks(checks)
+    retry = background
+  }
+  if (checks) await saveLocalSummary(latest.id, summary, retry)
   return summary
 }
 
-function summarize(latest: HistoryItem, checks?: HistoryItem[]) {
-  const job = pending.get(latest.id) ?? generate(latest, checks).finally(() => pending.delete(latest.id))
+function summarize(latest: HistoryItem, checks?: HistoryItem[], background = false) {
+  const job = pending.get(latest.id) ?? generate(latest, checks, background).finally(() => pending.delete(latest.id))
   pending.set(latest.id, job)
   return job
 }
@@ -87,12 +110,13 @@ export async function summarizeLocalSession(listening: string, expectedId?: numb
   // The session index returns equal keys in insertion order, even when research finishes out of order.
   const latest = checks.at(-1)
   if (!latest || (expectedId !== undefined && latest.id !== expectedId)) throw new Error('Session changed')
-  return latest.summary || summarize(latest, checks)
+  if (latest.summary?.trim() && !latest.retrySummary) return latest.summary
+  return summarize(latest, checks, expectedId === undefined)
 }
 
 function setupHistory(
   getPage: (before: string | null, clear: boolean) => Promise<HistoryPage>,
-  summarizeSession: (latest: HistoryItem) => Promise<string>
+  actions: HistoryActions
 ) {
   const dialog = byId<HTMLDialogElement>('history')
   const saved = byId('saved')
@@ -120,7 +144,7 @@ function setupHistory(
         observer.disconnect()
         saved.replaceChildren()
       }
-      appendSessions(saved, data.items, observer, summarizeSession)
+      appendSessions(saved, data.items, observer, actions)
       next = data.next
       status.textContent = saved.childElementCount ? '' : 'Your completed live checks will appear here.'
       more.hidden = !next

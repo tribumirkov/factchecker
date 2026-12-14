@@ -208,12 +208,30 @@ dialog p { color: var(--muted); line-height: 1.5; font-size: 15px; overflow-wrap
 #saved:empty { display: none; }
 #saved .verdict { white-space: nowrap; }
 #saved .card time { text-align: right; text-wrap: balance; }
-.history-session { border: 1px solid var(--edge); border-radius: 16px; background: #fdfdf8; }
-.history-session > summary { position: relative; padding: clamp(14px, 3vw, 22px); border-radius: inherit; scroll-margin-top: 76px; }
+.history-entry {
+  --pad: clamp(14px, 3vw, 22px);
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: #fdfdf8;
+}
+.edit-name { position: absolute; z-index: 1; top: calc(var(--pad) - 11px); right: 40px; font-size: 13px; padding: 0 8px; }
+.name-editor { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: var(--pad) var(--pad) 0; }
+.name-editor label { flex: 1 1 230px; min-width: 0; color: var(--green); font-size: 13px; font-weight: 650; }
+.name-editor input { display: block; width: 100%; margin-top: 6px; padding: 0 10px; height: 44px; border-radius: 9px; border: 1px solid #879887; font-family: inherit; font-size: 16px; color: var(--ink); scroll-margin-top: 105px; }
+.name-editor input:focus { outline: 2px solid #326a58; outline-offset: 1px; }
+.name-editor button { min-height: 44px; padding-inline: 16px; font-size: 14px; }
+.name-editor p { flex-basis: 100%; color: #853b2c; margin: 0; }
+.history-session { border-radius: inherit; }
+.history-session > summary { position: relative; padding: var(--pad); border-radius: inherit; scroll-margin-top: 76px; }
 .history-session > summary:hover { background: #f2f5ea; }
-.history-session > summary::after { content: ""; position: absolute; right: 21px; top: 24px; width: 8px; height: 8px; border: solid var(--green); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.history-session[open] > summary::after { transform: rotate(225deg); top: 28px; }
-.history-session > summary time { display: block; padding-right: 28px; font-size: clamp(16px, 3vw, 19px); font-weight: 700; color: var(--ink); letter-spacing: -.025em; }
+.history-session > summary::after { content: ""; position: absolute; right: 21px; top: calc(var(--pad) + 4px); width: 8px; height: 8px; border: solid var(--green); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.history-session[open] > summary::after { transform: rotate(225deg); top: calc(var(--pad) + 8px); }
+.session-name, .history-session > summary time { display: block; margin-right: 110px; font-size: clamp(16px, 3vw, 19px); font-weight: 700; line-height: 1.35; color: var(--ink); letter-spacing: -.025em; overflow-wrap: anywhere; }
+.session-name:empty { display: none; }
+.session-name:not(:empty, [hidden]) + time { margin: 4px 0 0; color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: normal; }
+.edit-name[hidden] ~ details > summary time { margin-right: 28px; }
 .session-summary { color: #465044; font-size: clamp(14px, 2.2vw, 16px); margin: 8px 0 14px; }
 .session-totals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .history-session > ol { padding: 0; gap: 0; }
